@@ -2814,16 +2814,25 @@ std::map<int, Transform> Memory::loadOptimizedPoses(Transform * lastlocalization
 		if(!missingIds.empty())
 		{
 			std::sort(missingIds.begin(), missingIds.end());
-			UWARN("%d node(s) in working memory linked to the saved optimized graph (%d poses) "
-				  "are not in it (e.g., node %d), the saved optimized graph is outdated (the "
-				  "database may not have been closed properly). Returning empty optimized "
-				  "poses to force re-update, the saved 2D map and optimized mesh are also ignored.",
+			_saved2DMapOutdated = true;
+			_savedOptimizedMeshOutdated = true;
+			if(!_sessionFlush)
+			{
+				UWARN("%d node(s) in working memory linked to the saved optimized graph (%d poses) "
+					  "are not in it (e.g., node %d), the saved optimized graph is outdated (the "
+					  "database may not have been closed properly). Returning empty optimized "
+					  "poses to force re-update, the saved 2D map and optimized mesh are also ignored.",
+					  (int)missingIds.size(),
+					  (int)poses.size(),
+					  missingIds.front());
+				return std::map<int, Transform>();
+			}
+			UINFO("%d node(s) in working memory linked to the saved optimized graph (%d poses) "
+				  "are not in it (e.g., node %d); keeping saved poses for session-flush chaining, "
+				  "saved 2D map and optimized mesh are ignored.",
 				  (int)missingIds.size(),
 				  (int)poses.size(),
 				  missingIds.front());
-			_saved2DMapOutdated = true;
-			_savedOptimizedMeshOutdated = true;
-			return std::map<int, Transform>();
 		}
 		return poses;
 

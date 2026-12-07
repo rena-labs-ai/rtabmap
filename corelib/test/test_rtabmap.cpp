@@ -6157,3 +6157,40 @@ TEST(RtabmapTest, InitAcceptsSavedOptimizedGraphWithDisconnectedSession)
 	}
 	UFile::erase(dbPath.c_str());
 }
+
+// With Rtabmap/SessionFlush enabled, nodes added after the last stationary pose
+// flush are chained onto the saved poses on boot instead of discarding them,
+// while any stale saved 2D map is still ignored.
+TEST(RtabmapTest, InitChainsMissingNodesWhenSessionFlushEnabled)
+{
+	const std::string dbPath = uniqueDbPath();
+	const std::vector<int> ids = buildSixNodeMap(dbPath);
+	std::map<int, Transform> stalePoses;
+	for(int i = 0; i < 3; ++i)
+	{
+		// offset y to distinguish chained poses from full re-optimization
+		stalePoses.insert(std::make_pair(ids[i], Transform(float(i), 1.0f, 0, 0, 0, 0)));
+	}
+	overwriteSavedCaches(dbPath, stalePoses);
+	{
+		ParametersMap params = defaultRtabmapParams();
+		params[Parameters::kMemIncrementalMemory()] = "false";
+		params[Parameters::kRtabmapSessionFlush()] = "true";
+		Rtabmap rtabmap;
+		rtabmap.init(params, dbPath);
+
+		const std::map<int, Transform> & poses = rtabmap.getLocalOptimizedPoses();
+		ASSERT_EQ(poses.size(), ids.size());
+		for(size_t i = 0; i < ids.size(); ++i)
+		{
+			ASSERT_EQ(poses.count(ids[i]), 1u) << "node " << ids[i] << " missing";
+			EXPECT_NEAR(poses.at(ids[i]).x(), float(i), 1e-4f) << "node " << ids[i];
+			EXPECT_NEAR(poses.at(ids[i]).y(), 1.0f, 1e-4f) << "node " << ids[i];
+		}
+		float xMin, yMin, cellSize;
+		EXPECT_TRUE(rtabmap.getMemory()->load2DMap(xMin, yMin, cellSize).empty())
+				<< "stale 2D map should still be ignored when nodes were chained";
+		rtabmap.close(false);
+	}
+	UFile::erase(dbPath.c_str());
+}
