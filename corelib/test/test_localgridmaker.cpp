@@ -1,8 +1,11 @@
 #include <gtest/gtest.h>
 #include <rtabmap/core/LocalGridMaker.h>
+#include <rtabmap/core/LocalGrid.h>
+#include <rtabmap/core/global_map/OccupancyGrid.h>
 #include <rtabmap/core/Parameters.h>
 #include <rtabmap/core/util3d_filtering.h>
 #include <rtabmap/core/util3d_mapping.h>
+#include <rtabmap/core/util3d_transforms.h>
 #include <rtabmap/core/Signature.h>
 #include <rtabmap/core/LaserScan.h>
 #include <rtabmap/utilite/UException.h>
@@ -1603,7 +1606,7 @@ TEST(LocalGridMakerTest, GroundFromTheLabelsNotHeights)
 	data.setLabels(floorseg);
 
 	cv::Mat ground, obstacles, empty;
-	ASSERT_TRUE(maker.createSemanticCells(data, Transform::getIdentity(), cv::Point3f(0, 0, 0.2f), ground, obstacles, empty));
+	ASSERT_TRUE(maker.createSemanticCells(data, Transform::getIdentity(), ground, obstacles, empty));
 	ASSERT_EQ(ground.cols, 1) << "the ramp at 0.2 m is ground";
 	EXPECT_NEAR(ground.at<cv::Vec2f>(0)[0], 2.05f, 0.06f);
 	EXPECT_NEAR(ground.at<cv::Vec2f>(0)[1], 0.05f, 0.06f);
@@ -1623,5 +1626,256 @@ TEST(LocalGridMakerTest, GroundFromTheLabelsNotHeights)
 	// off: heights decide, and the ramp (0.2 m) is an obstacle
 	params[Parameters::kGridSemanticSegmentation()] = "false";
 	LocalGridMaker heights(params);
-	EXPECT_FALSE(heights.createSemanticCells(data, Transform::getIdentity(), cv::Point3f(0, 0, 0.2f), ground, obstacles, empty));
+	EXPECT_FALSE(heights.createSemanticCells(data, Transform::getIdentity(), ground, obstacles, empty));
+}
+
+namespace {
+
+struct Column
+{
+	cv::Point2f center;
+	float radius;
+};
+
+// Where ray from origin enters column, 0.4 m tall, in units of the ray's length; 0 when it misses.
+static float columnHit(const cv::Point3f & origin, const cv::Point3f & ray, const Column & column)
+{
+	const cv::Point2f d(ray.x, ray.y);
+	const cv::Point2f o(origin.x - column.center.x, origin.y - column.center.y);
+	const float a = d.dot(d);
+	const float b = 2.0f * d.dot(o);
+	const float disc = b*b - 4.0f*a*(o.dot(o) - column.radius*column.radius);
+	if(disc < 0.0f)
+	{
+		return 0.0f;
+	}
+	const float t = (-b - std::sqrt(disc)) / (2.0f*a);
+	const float z = origin.z + t*ray.z;
+	return t > 0.0f && z >= 0.0f && z <= 0.4f ? t : 0.0f;
+}
+
+// The depth and the ground mask's label (0 floor, 1 obstacle) of what ray from origin meets first.
+static std::pair<float, unsigned char> firstHit(const cv::Point3f & origin, const cv::Point3f & ray, const std::vector<Column> & columns)
+{
+	std::pair<float, unsigned char> hit(ray.z < 0.0f ? -origin.z / ray.z : 0.0f, 0);
+	for(const Column & column : columns)
+	{
+		const float t = columnHit(origin, ray, column);
+		if(t > 0.0f && (hit.first == 0.0f || t < hit.first))
+		{
+			hit = std::make_pair(t, 1);
+		}
+	}
+	return hit;
+}
+
+// What a camera 0.3 m up at origin, looking along yaw over flat floor with columns standing on
+// it, sees: the camera's model, depth and ground mask.
+static void cameraOverFloor(const cv::Point3f & origin, float yaw, const std::vector<Column> & columns, CameraModel & model, cv::Mat & depth, cv::Mat & labels)
+{
+	model = CameraModel(100.0, 100.0, 159.5, 119.5,
+			Transform(origin.x, origin.y, origin.z, 0, 0, yaw) * CameraModel::opticalRotation(), 0.0, cv::Size(320, 240));
+	depth = cv::Mat(240, 320, CV_32FC1);
+	labels = cv::Mat(240, 320, CV_8UC1);
+	for(int v=0; v<depth.rows; ++v)
+	{
+		for(int u=0; u<depth.cols; ++u)
+		{
+			const float x = 1.0f;
+			const float y = -(u-159.5f)/100.0f;
+			const cv::Point3f ray(x*std::cos(yaw) - y*std::sin(yaw), x*std::sin(yaw) + y*std::cos(yaw), -(v-119.5f)/100.0f);
+			const std::pair<float, unsigned char> hit = firstHit(origin, ray, columns);
+			depth.at<float>(v, u) = hit.first;
+			labels.at<unsigned char>(v, u) = hit.second;
+		}
+	}
+}
+
+// A camera 0.12 m behind the robot's origin, looking along x.
+static SensorData floorWithColumns(const std::vector<Column> & columns)
+{
+	CameraModel model;
+	cv::Mat depth, labels;
+	cameraOverFloor(cv::Point3f(-0.12f, 0.0f, 0.3f), 0.0f, columns, model, depth, labels);
+	SensorData data(cv::Mat(240, 320, CV_8UC3, cv::Scalar::all(0)), depth, model);
+	data.setLabels(labels);
+	return data;
+}
+
+// The rena robot's two cameras: one 0.12 m ahead of its origin looking forward, one 0.36 m
+// behind it looking back.
+static SensorData floorWithColumnsFromBothEnds(const std::vector<Column> & columns)
+{
+	std::vector<CameraModel> models(2);
+	cv::Mat depth[2], labels[2];
+	cameraOverFloor(cv::Point3f(0.12f, 0.0f, 0.3f), 0.0f, columns, models[0], depth[0], labels[0]);
+	cameraOverFloor(cv::Point3f(-0.36f, 0.0f, 0.3f), float(M_PI), columns, models[1], depth[1], labels[1]);
+	cv::Mat bothDepths, bothLabels;
+	cv::hconcat(depth[0], depth[1], bothDepths);
+	cv::hconcat(labels[0], labels[1], bothLabels);
+	SensorData data(cv::Mat(240, 640, CV_8UC3, cv::Scalar::all(0)), bothDepths, models);
+	data.setLabels(bothLabels);
+	return data;
+}
+
+// The rena robot's grid parameters.
+static ParametersMap parkedRobotParams()
+{
+	ParametersMap params;
+	params.insert(ParametersPair(Parameters::kGridCellSize(), "0.025"));
+	params.insert(ParametersPair(Parameters::kGridRangeMax(), "1.0"));
+	params.insert(ParametersPair(Parameters::kGridRayTracing(), "true"));
+	params.insert(ParametersPair(Parameters::kGrid3D(), "false"));
+	params.insert(ParametersPair(Parameters::kGridSemanticSegmentation(), "true"));
+	params.insert(ParametersPair(Parameters::kGridMaxObstacleHeight(), "0.5"));
+	params.insert(ParametersPair(Parameters::kGridGlobalProbClampingMax(), "0.8"));
+	return params;
+}
+
+// The live frame into the map as rtabmap_ros's map_always_update puts it: node 0.
+static void updateLive(LocalGridMaker & maker, LocalGridCache & cache, OccupancyGrid & map, const SensorData & data, const Transform & pose)
+{
+	Signature node(data);
+	node.setPose(pose);
+	cv::Mat ground, obstacles, empty;
+	cv::Point3f viewPoint;
+	maker.createLocalMap(node, ground, obstacles, empty, viewPoint);
+	cache.add(0, ground, obstacles, empty, maker.getCellSize(), viewPoint);
+	std::map<int, Transform> poses;
+	poses.insert(std::make_pair(0, pose));
+	map.update(poses);
+}
+
+static int occupiedCells(const OccupancyGrid & map)
+{
+	float xMin, yMin;
+	const cv::Mat grid = map.getMap(xMin, yMin);
+	return cv::countNonZero(grid == 100);
+}
+
+static int occupiedCellsAround(const OccupancyGrid & map, const cv::Point3f & center, float radius)
+{
+	float xMin, yMin;
+	const cv::Mat grid = map.getMap(xMin, yMin);
+	const float cellSize = map.getCellSize();
+	int occupied = 0;
+	for(int y=0; y<grid.rows; ++y)
+	{
+		for(int x=0; x<grid.cols; ++x)
+		{
+			const float d = std::hypot(xMin + (x+0.5f)*cellSize - center.x, yMin + (y+0.5f)*cellSize - center.y);
+			occupied += d <= radius && grid.at<signed char>(y, x) == 100 ? 1 : 0;
+		}
+	}
+	return occupied;
+}
+
+} // namespace
+
+// At a yaw off the map's axes every map cell the live frame sees gets a vote.
+TEST(LocalGridMakerTest, LiveFrameVotesEveryCellItSees)
+{
+	LocalGridMaker maker(parkedRobotParams());
+	LocalGridCache cache;
+	OccupancyGrid map(&cache, parkedRobotParams());
+	const Transform pose(0.31f, -0.17f, 0.0f, 0.0f, 0.0f, 1.02f);
+	updateLive(maker, cache, map, floorWithColumns({}), pose);
+
+	float xMin, yMin;
+	const cv::Mat grid = map.getMap(xMin, yMin);
+	const Transform toRobot = pose.inverse();
+	int seen = 0;
+	int unvoted = 0;
+	for(int y=0; y<grid.rows; ++y)
+	{
+		for(int x=0; x<grid.cols; ++x)
+		{
+			const cv::Point3f p = util3d::transformPoint(cv::Point3f(xMin + (x+0.5f)*0.025f, yMin + (y+0.5f)*0.025f, 0.0f), toRobot);
+			const cv::Point2f fromCamera(p.x + 0.12f, p.y);
+			// within the range, the field of view, and past the floor hidden below the camera
+			if(cv::norm(fromCamera) > 0.95 || fromCamera.x < 0.35f || std::fabs(fromCamera.y) > 1.4f*fromCamera.x)
+			{
+				continue;
+			}
+			++seen;
+			unvoted += grid.at<signed char>(y, x) == -1 ? 1 : 0;
+		}
+	}
+	EXPECT_GT(seen, 500);
+	EXPECT_EQ(unvoted, 0) << "of " << seen << " cells seen";
+}
+
+// People who stood by the parked robot and left: each cell they marked clears with one miss per
+// update, the four that take it from the clamp at 0.8 under 0.5.
+TEST(LocalGridMakerTest, MarksAroundAParkedRobotClear)
+{
+	LocalGridMaker maker(parkedRobotParams());
+	LocalGridCache cache;
+	OccupancyGrid map(&cache, parkedRobotParams());
+	const Transform pose(0.31f, -0.17f, 0.0f, 0.0f, 0.0f, 1.02f);
+	const std::vector<Column> people = {
+			{cv::Point2f(0.735f, -0.735f), 0.05f},  // 0.99 m ahead-right of the robot's origin
+			{cv::Point2f(0.638f, 0.636f), 0.05f}};  // 0.94 m ahead-left of the camera
+	for(int i=0; i<8; ++i)
+	{
+		updateLive(maker, cache, map, floorWithColumns(people), pose);
+	}
+	const int marked = occupiedCells(map);
+	ASSERT_GT(marked, 0);
+
+	for(int i=0; i<3; ++i)
+	{
+		updateLive(maker, cache, map, floorWithColumns({}), pose);
+	}
+	EXPECT_EQ(occupiedCells(map), marked) << "more than one miss per update";
+	updateLive(maker, cache, map, floorWithColumns({}), pose);
+	EXPECT_EQ(occupiedCells(map), 0);
+}
+
+// A person who stood in front of a robot with a camera at each end, just inside the range from
+// its origin, is marked though far from the mean of the cameras, and clears once gone.
+TEST(LocalGridMakerTest, MarksToTheRangeOfARobotWithTwoCamerasClear)
+{
+	LocalGridMaker maker(parkedRobotParams());
+	LocalGridCache cache;
+	OccupancyGrid map(&cache, parkedRobotParams());
+	const Transform pose(0.31f, -0.17f, 0.0f, 0.0f, 0.0f, 1.02f);
+	const Column person = {cv::Point2f(0.93f, 0.1f), 0.03f};
+	const cv::Point3f personAt = util3d::transformPoint(cv::Point3f(person.center.x, person.center.y, 0.0f), pose);
+	for(int i=0; i<8; ++i)
+	{
+		updateLive(maker, cache, map, floorWithColumnsFromBothEnds({person}), pose);
+	}
+	ASSERT_GT(occupiedCellsAround(map, personAt, 0.1f), 0);
+
+	for(int i=0; i<4; ++i)
+	{
+		updateLive(maker, cache, map, floorWithColumnsFromBothEnds({}), pose);
+	}
+	EXPECT_EQ(occupiedCellsAround(map, personAt, 0.1f), 0);
+}
+
+// A wall marked from up close keeps its marks once the robot backs off and sees it just past the
+// range from its origin, where it no longer marks it.
+TEST(LocalGridMakerTest, MarksPastTheRangeKeepTheirCells)
+{
+	LocalGridMaker maker(parkedRobotParams());
+	LocalGridCache cache;
+	OccupancyGrid map(&cache, parkedRobotParams());
+	const Transform close(0.31f, -0.17f, 0.0f, 0.0f, 0.0f, 1.02f);
+	const Transform backedOff = close * Transform(-0.27f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	const Column wall = {cv::Point2f(0.8f, 0.0f), 0.05f};
+	const cv::Point3f wallAt = util3d::transformPoint(cv::Point3f(wall.center.x, wall.center.y, 0.0f), close);
+	for(int i=0; i<4; ++i)
+	{
+		updateLive(maker, cache, map, floorWithColumnsFromBothEnds({wall}), close);
+	}
+	const int marked = occupiedCellsAround(map, wallAt, 0.1f);
+	ASSERT_GT(marked, 0);
+
+	for(int i=0; i<8; ++i)
+	{
+		updateLive(maker, cache, map, floorWithColumnsFromBothEnds({Column{cv::Point2f(1.07f, 0.0f), 0.05f}}), backedOff);
+	}
+	EXPECT_EQ(occupiedCellsAround(map, wallAt, 0.1f), marked);
 }

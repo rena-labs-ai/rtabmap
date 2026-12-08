@@ -36,6 +36,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <pcl/io/pcd_io.h>
 
+#include <unordered_set>
+
 namespace rtabmap {
 
 OccupancyGrid::OccupancyGrid(const LocalGridCache * cache, const ParametersMap & parameters) :
@@ -434,6 +436,7 @@ void OccupancyGrid::assemble(const std::list<std::pair<int, Transform> > & newPo
 					addAssembledNode(kter->first, kter->second);
 					if(iter!=emptyLocalMaps.end())
 					{
+						std::unordered_set<int> missed;
 						for(int i=0; i<iter->second.cols; ++i)
 						{
 							float * ptf = iter->second.ptr<float>(0,i);
@@ -441,6 +444,10 @@ void OccupancyGrid::assemble(const std::list<std::pair<int, Transform> > & newPo
 							UASSERT_MSG(pt.y >=0 && pt.y < map.rows && pt.x >= 0 && pt.x < map.cols,
 									uFormat("%d: pt=(%d,%d) map=%dx%d rawPt=(%f,%f) xMin=%f yMin=%f channels=%dvs%d",
 											kter->first, pt.x, pt.y, map.cols, map.rows, ptf[0], ptf[1], xMin, yMin, iter->second.channels(), mapInfo.channels()-1).c_str());
+							if(kter->first <= 0 && !missed.insert(pt.y*map.cols + pt.x).second)
+							{
+								continue;
+							}
 							signed char & value = map.at<signed char>(pt.y, pt.x);
 							if(value != -2)
 							{
