@@ -131,9 +131,9 @@ virtual void&#160;</td><td class="memItemRight" valign="bottom"><b>parseParamete
 <tr class="memitem:ad54b92f6d04b76a550483a7a68f45bda"><td class="memTemplItemLeft" align="right" valign="top">pcl::PointCloud&lt; PointT &gt;::Ptr&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1LocalGridMaker.html#ad54b92f6d04b76a550483a7a68f45bda">segmentCloud</a> (const typename pcl::PointCloud&lt; PointT &gt;::Ptr &amp;cloud, const pcl::IndicesPtr &amp;indices, const <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &amp;pose, const cv::Point3f &amp;viewPoint, pcl::IndicesPtr &amp;groundIndices, pcl::IndicesPtr &amp;obstaclesIndices, pcl::IndicesPtr *flatObstacles=0) const</td></tr>
 <tr class="memdesc:ad54b92f6d04b76a550483a7a68f45bda"><td class="mdescLeft">&#160;</td><td class="mdescRight">Segments a point cloud into ground and obstacle indices.  <br /></td></tr>
 <tr class="separator:ad54b92f6d04b76a550483a7a68f45bda"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:af16e9ece26b1afb3556caab41d9eebb5" id="r_af16e9ece26b1afb3556caab41d9eebb5"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1LocalGridMaker.html#af16e9ece26b1afb3556caab41d9eebb5">createSemanticCells</a> (const <a class="el" href="classrtabmap_1_1SensorData.html">SensorData</a> &amp;data, const <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &amp;pose, cv::Point3f viewPoint, cv::Mat &amp;groundCells, cv::Mat &amp;obstacleCells, cv::Mat &amp;emptyCells) const</td></tr>
-<tr class="memdesc:af16e9ece26b1afb3556caab41d9eebb5"><td class="mdescLeft">&#160;</td><td class="mdescRight">Ground and obstacle cells of <code>data's</code> depth from its labels, a ground mask (<code>Grid/SemanticSegmentation</code>, 2D grids only): 0 is ground at any height, 1-127 an obstacle up to <code>Grid/MaxObstacleHeight</code>, 128-255 left out; ray traced as the height path is.  <br /></td></tr>
-<tr class="separator:af16e9ece26b1afb3556caab41d9eebb5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a75aa59de044990087ea2529968b4bb74" id="r_a75aa59de044990087ea2529968b4bb74"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1LocalGridMaker.html#a75aa59de044990087ea2529968b4bb74">createSemanticCells</a> (const <a class="el" href="classrtabmap_1_1SensorData.html">SensorData</a> &amp;data, const <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &amp;pose, cv::Mat &amp;groundCells, cv::Mat &amp;obstacleCells, cv::Mat &amp;emptyCells) const</td></tr>
+<tr class="memdesc:a75aa59de044990087ea2529968b4bb74"><td class="mdescLeft">&#160;</td><td class="mdescRight">Ground and obstacle cells of <code>data's</code> depth from its labels, a ground mask (<code>Grid/SemanticSegmentation</code>, 2D grids only): 0 is ground at any height, 1-127 an obstacle up to <code>Grid/MaxObstacleHeight</code>, 128-255 left out; free space ray traced from each camera.  <br /></td></tr>
+<tr class="separator:a75aa59de044990087ea2529968b4bb74"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a97d17a585226dcffe580406736e00117" id="r_a97d17a585226dcffe580406736e00117"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1LocalGridMaker.html#a97d17a585226dcffe580406736e00117">createLocalMap</a> (const <a class="el" href="classrtabmap_1_1Signature.html">Signature</a> &amp;node, cv::Mat &amp;groundCells, cv::Mat &amp;obstacleCells, cv::Mat &amp;emptyCells, cv::Point3f &amp;viewPoint)</td></tr>
 <tr class="memdesc:a97d17a585226dcffe580406736e00117"><td class="mdescLeft">&#160;</td><td class="mdescRight">Creates a local grid from a <a class="el" href="classrtabmap_1_1Signature.html">Signature</a>'s laser scan or depth data.  <br /></td></tr>
 <tr class="separator:a97d17a585226dcffe580406736e00117"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -382,8 +382,8 @@ template&lt;typename PointT &gt; </div>
 
 </div>
 </div>
-<a id="af16e9ece26b1afb3556caab41d9eebb5" name="af16e9ece26b1afb3556caab41d9eebb5"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#af16e9ece26b1afb3556caab41d9eebb5">&#9670;&#160;</a></span>createSemanticCells()</h2>
+<a id="a75aa59de044990087ea2529968b4bb74" name="a75aa59de044990087ea2529968b4bb74"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a75aa59de044990087ea2529968b4bb74">&#9670;&#160;</a></span>createSemanticCells()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -399,12 +399,6 @@ template&lt;typename PointT &gt; </div>
           <td></td>
           <td class="paramtype">const <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &amp;&#160;</td>
           <td class="paramname"><em>pose</em>, </td>
-        </tr>
-        <tr>
-          <td class="paramkey"></td>
-          <td></td>
-          <td class="paramtype">cv::Point3f&#160;</td>
-          <td class="paramname"><em>viewPoint</em>, </td>
         </tr>
         <tr>
           <td class="paramkey"></td>
@@ -432,7 +426,7 @@ template&lt;typename PointT &gt; </div>
       </table>
 </div><div class="memdoc">
 
-<p>Ground and obstacle cells of <code>data's</code> depth from its labels, a ground mask (<code>Grid/SemanticSegmentation</code>, 2D grids only): 0 is ground at any height, 1-127 an obstacle up to <code>Grid/MaxObstacleHeight</code>, 128-255 left out; ray traced as the height path is. </p>
+<p>Ground and obstacle cells of <code>data's</code> depth from its labels, a ground mask (<code>Grid/SemanticSegmentation</code>, 2D grids only): 0 is ground at any height, 1-127 an obstacle up to <code>Grid/MaxObstacleHeight</code>, 128-255 left out; free space ray traced from each camera. </p>
 <dl class="section return"><dt>Returns</dt><dd>False (cells untouched) when <code>Grid/SemanticSegmentation</code> is off or the labels are absent or do not match: the caller maps by heights or normals instead. </dd></dl>
 
 </div>
