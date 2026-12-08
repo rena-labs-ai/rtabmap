@@ -179,9 +179,9 @@ Protected Member Functions</h2></td></tr>
 <tr class="memitem:ae622850e2447bf1cc3e99ee9dcd4b65f" id="r_ae622850e2447bf1cc3e99ee9dcd4b65f"><td class="memItemLeft" align="right" valign="top">virtual void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1GlobalMap.html#ae622850e2447bf1cc3e99ee9dcd4b65f">assemble</a> (const std::list&lt; std::pair&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &gt; &amp;newPoses)=0</td></tr>
 <tr class="memdesc:ae622850e2447bf1cc3e99ee9dcd4b65f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Subclass hook: merge <code>newPoses</code> into the global map; call <a class="el" href="classrtabmap_1_1GlobalMap.html#a0b95370df2582da48ff0e1e405cccda2">addAssembledNode()</a>.  <br /></td></tr>
 <tr class="separator:ae622850e2447bf1cc3e99ee9dcd4b65f"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a20a9210fb53d6f99c42647afbf19377a" id="r_a20a9210fb53d6f99c42647afbf19377a"><td class="memItemLeft" align="right" valign="top">virtual void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1GlobalMap.html#a20a9210fb53d6f99c42647afbf19377a">clearForFullUpdate</a> ()</td></tr>
-<tr class="memdesc:a20a9210fb53d6f99c42647afbf19377a"><td class="mdescLeft">&#160;</td><td class="mdescRight">Clears the map before a full update assembles every node again; <a class="el" href="classrtabmap_1_1GlobalMap.html#aa6701a09e2532877e73d5b1ba8cb1213">clear()</a> by default.  <br /></td></tr>
-<tr class="separator:a20a9210fb53d6f99c42647afbf19377a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a976470ec6a1141ce5dbb5c9b9d5aa869" id="r_a976470ec6a1141ce5dbb5c9b9d5aa869"><td class="memItemLeft" align="right" valign="top">virtual void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1GlobalMap.html#a976470ec6a1141ce5dbb5c9b9d5aa869">clearForFullUpdate</a> (const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;poses)</td></tr>
+<tr class="memdesc:a976470ec6a1141ce5dbb5c9b9d5aa869"><td class="mdescLeft">&#160;</td><td class="mdescRight">Clears the map before a full update assembles every node of <code>poses</code> again; <a class="el" href="classrtabmap_1_1GlobalMap.html#aa6701a09e2532877e73d5b1ba8cb1213">clear()</a> by default.  <br /></td></tr>
+<tr class="separator:a976470ec6a1141ce5dbb5c9b9d5aa869"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a632f06ccce72bce66a9fd38d37f23b80" id="r_a632f06ccce72bce66a9fd38d37f23b80"><td class="memItemLeft" align="right" valign="top">const std::map&lt; int, <a class="el" href="classrtabmap_1_1LocalGrid.html">LocalGrid</a> &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1GlobalMap.html#a632f06ccce72bce66a9fd38d37f23b80">cache</a> () const</td></tr>
 <tr class="separator:a632f06ccce72bce66a9fd38d37f23b80"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7fc3f43e65401d3842419066242e081d" id="r_a7fc3f43e65401d3842419066242e081d"><td class="memItemLeft" align="right" valign="top">const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classrtabmap_1_1GlobalMap.html#a7fc3f43e65401d3842419066242e081d">assembledNodes</a> () const</td></tr>
@@ -726,8 +726,8 @@ Protected Attributes</h2></td></tr>
 
 </div>
 </div>
-<a id="a20a9210fb53d6f99c42647afbf19377a" name="a20a9210fb53d6f99c42647afbf19377a"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a20a9210fb53d6f99c42647afbf19377a">&#9670;&#160;</a></span>clearForFullUpdate()</h2>
+<a id="a976470ec6a1141ce5dbb5c9b9d5aa869" name="a976470ec6a1141ce5dbb5c9b9d5aa869"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a976470ec6a1141ce5dbb5c9b9d5aa869">&#9670;&#160;</a></span>clearForFullUpdate()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -738,7 +738,8 @@ Protected Attributes</h2></td></tr>
         <tr>
           <td class="memname">virtual void rtabmap::GlobalMap::clearForFullUpdate </td>
           <td>(</td>
-          <td class="paramname"></td><td>)</td>
+          <td class="paramtype">const std::map&lt; int, <a class="el" href="classrtabmap_1_1Transform.html">Transform</a> &gt; &amp;&#160;</td>
+          <td class="paramname"><em>poses</em></td><td>)</td>
           <td></td>
         </tr>
       </table>
@@ -749,9 +750,9 @@ Protected Attributes</h2></td></tr>
 </table>
 </div><div class="memdoc">
 
-<p>Clears the map before a full update assembles every node again; <a class="el" href="classrtabmap_1_1GlobalMap.html#aa6701a09e2532877e73d5b1ba8cb1213">clear()</a> by default. </p>
+<p>Clears the map before a full update assembles every node of <code>poses</code> again; <a class="el" href="classrtabmap_1_1GlobalMap.html#aa6701a09e2532877e73d5b1ba8cb1213">clear()</a> by default. </p>
 
-<p>Reimplemented in <a class="el" href="classrtabmap_1_1OccupancyGrid.html#ad993d61a47f399ab5435a880b24efff1">rtabmap::OccupancyGrid</a>.</p>
+<p>Reimplemented in <a class="el" href="classrtabmap_1_1OccupancyGrid.html#ae829245d499bd0c490b6d1a362462c06">rtabmap::OccupancyGrid</a>.</p>
 
 </div>
 </div>

@@ -13,7 +13,7 @@ var classrtabmap_1_1GlobalMap =
     [ "getGridMax", "classrtabmap_1_1GlobalMap.html#a060366742fc8f51deaf7dd75b66615c7", null ],
     [ "getMemoryUsed", "classrtabmap_1_1GlobalMap.html#a20031690daf7a7e9195ae97abf46522b", null ],
     [ "assemble", "classrtabmap_1_1GlobalMap.html#ae622850e2447bf1cc3e99ee9dcd4b65f", null ],
-    [ "clearForFullUpdate", "classrtabmap_1_1GlobalMap.html#a20a9210fb53d6f99c42647afbf19377a", null ],
+    [ "clearForFullUpdate", "classrtabmap_1_1GlobalMap.html#a976470ec6a1141ce5dbb5c9b9d5aa869", null ],
     [ "cache", "classrtabmap_1_1GlobalMap.html#a632f06ccce72bce66a9fd38d37f23b80", null ],
     [ "assembledNodes", "classrtabmap_1_1GlobalMap.html#a7fc3f43e65401d3842419066242e081d", null ],
     [ "isNodeAssembled", "classrtabmap_1_1GlobalMap.html#a9c853fcade3b4b9bd4f49b6a07025e6d", null ],

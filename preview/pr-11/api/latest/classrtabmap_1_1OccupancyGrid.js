@@ -4,5 +4,5 @@ var classrtabmap_1_1OccupancyGrid =
     [ "getLastNodeMap", "classrtabmap_1_1OccupancyGrid.html#a8b385284e4cc51fdabbd77725c53a994", null ],
     [ "getMemoryUsed", "classrtabmap_1_1OccupancyGrid.html#a06bee0b73df176bd0ab6495e22992d7f", null ],
     [ "assemble", "classrtabmap_1_1OccupancyGrid.html#a4e83e17bca353cd46097c14779119ffd", null ],
-    [ "clearForFullUpdate", "classrtabmap_1_1OccupancyGrid.html#ad993d61a47f399ab5435a880b24efff1", null ]
+    [ "clearForFullUpdate", "classrtabmap_1_1OccupancyGrid.html#ae829245d499bd0c490b6d1a362462c06", null ]
 ];
