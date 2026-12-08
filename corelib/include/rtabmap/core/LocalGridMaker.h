@@ -107,12 +107,12 @@ public:
 	/**
 	 * @brief Ground and obstacle cells of @p data's depth from its labels, a ground mask
 	 * (`Grid/SemanticSegmentation`, 2D grids only): 0 is ground at any height, 1-127 an
-	 * obstacle up to `Grid/MaxObstacleHeight`, 128-255 left out; ray traced as the height
-	 * path is.
+	 * obstacle up to `Grid/MaxObstacleHeight`, 128-255 left out; free space ray traced from
+	 * each camera.
 	 * @return False (cells untouched) when `Grid/SemanticSegmentation` is off or the labels are
 	 * absent or do not match: the caller maps by heights or normals instead.
 	 */
-	bool createSemanticCells(const SensorData & data, const Transform & pose, cv::Point3f viewPoint,
+	bool createSemanticCells(const SensorData & data, const Transform & pose,
 			cv::Mat & groundCells, cv::Mat & obstacleCells, cv::Mat & emptyCells) const;
 
 	/**

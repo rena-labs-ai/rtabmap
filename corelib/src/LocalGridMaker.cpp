@@ -205,7 +205,7 @@ bool labelsOverDepth(const SensorData & data)
 	return false;
 }
 
-// Calls visit(labels, point) for each pixel of data's depth image, in roiRatios, with a
+// Calls visit(camera, labels, point) for each pixel of data's depth image, in roiRatios, with a
 // depth in [rangeMin, rangeMax] (rangeMax 0: no limit): labels points to the pixel's
 // label channels, point is the pixel's point in the robot/base frame.
 template<typename Visit>
@@ -231,7 +231,7 @@ void forEachLabelledPoint(const SensorData & data, const std::vector<float> & ro
 				{
 					continue;
 				}
-				visit(labels.ptr<unsigned char>(v) + col*labels.channels(), util3d::transformPoint(
+				visit(i, labels.ptr<unsigned char>(v) + col*labels.channels(), util3d::transformPoint(
 						cv::Point3f((u - model.cx()) * z / model.fx(), (v - model.cy()) * z / model.fy(), z),
 						model.localTransform()));
 			}
@@ -239,15 +239,15 @@ void forEachLabelledPoint(const SensorData & data, const std::vector<float> & ro
 	}
 }
 
-// The points of cells (CV_32FC2) within range of viewPoint.
-cv::Mat cellsInRange(const cv::Mat & cells, const cv::Point3f & viewPoint, float range)
+// The points of cells (CV_32FC2) within range of the robot.
+cv::Mat cellsInRange(const cv::Mat & cells, float range)
 {
 	cv::Mat kept(1, cells.cols, CV_32FC2);
 	int n = 0;
 	for(int i=0; i<cells.cols; ++i)
 	{
 		const cv::Vec2f & p = cells.at<cv::Vec2f>(0, i);
-		if(uNormSquared(p[0]-viewPoint.x, p[1]-viewPoint.y) > range*range)
+		if(uNormSquared(p[0], p[1]) > range*range)
 		{
 			continue;
 		}
@@ -261,7 +261,6 @@ cv::Mat cellsInRange(const cv::Mat & cells, const cv::Point3f & viewPoint, float
 bool LocalGridMaker::createSemanticCells(
 		const SensorData & data,
 		const Transform & pose,
-		cv::Point3f viewPoint,
 		cv::Mat & groundCells,
 		cv::Mat & obstacleCells,
 		cv::Mat & emptyCells) const
@@ -283,7 +282,15 @@ bool LocalGridMaker::createSemanticCells(
 	pcl::PointCloud<pcl::PointXYZ>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZ>);
 	pcl::IndicesPtr groundIndices(new std::vector<int>);
 	pcl::IndicesPtr obstaclesIndices(new std::vector<int>);
-	forEachLabelledPoint(data, roiRatios_, rangeMin_, rangeMax_, [&](const unsigned char * labels, const cv::Point3f & point)
+	const std::vector<CameraModel> & models = data.cameraModels();
+	std::vector<pcl::IndicesPtr> cameraGround(models.size());
+	std::vector<pcl::IndicesPtr> cameraObstacles(models.size());
+	for(size_t i=0; i<models.size(); ++i)
+	{
+		cameraGround[i].reset(new std::vector<int>);
+		cameraObstacles[i].reset(new std::vector<int>);
+	}
+	forEachLabelledPoint(data, roiRatios_, rangeMin_, rangeMax_, [&](size_t camera, const unsigned char * labels, const cv::Point3f & point)
 	{
 		const int label = labels[0];
 		if(label > 127)
@@ -294,10 +301,12 @@ bool LocalGridMaker::createSemanticCells(
 		if(label == 0)
 		{
 			groundIndices->push_back((int)cloud->size());
+			cameraGround[camera]->push_back((int)cloud->size());
 		}
 		else if(maxObstacleHeight_ <= 0.0f || p.z <= maxObstacleHeight_)
 		{
 			obstaclesIndices->push_back((int)cloud->size());
+			cameraObstacles[camera]->push_back((int)cloud->size());
 		}
 		else
 		{
@@ -308,20 +317,28 @@ bool LocalGridMaker::createSemanticCells(
 	util3d::occupancy2DFromGroundObstacles<pcl::PointXYZ>(cloud, groundIndices, obstaclesIndices, groundCells, obstacleCells, cellSize_);
 	if(rayTracing_ && (!obstacleCells.empty() || !groundCells.empty()))
 	{
-		if(projMapFrame_)
+		// Free space traced from each camera along its lines of sight, so it reaches past every
+		// mark the camera can see; at half the map's cell size, so each map cell gets one at any yaw.
+		std::vector<cv::Mat> empty;
+		for(size_t i=0; i<models.size(); ++i)
 		{
-			viewPoint = util3d::transformPoint(viewPoint, Transform(0,0,0,roll,pitch,0));
+			cv::Mat hits, noHits, cameraEmpty, cameraOccupied;
+			util3d::occupancy2DFromGroundObstacles<pcl::PointXYZ>(cloud, cameraGround[i], cameraObstacles[i], noHits, hits, cellSize_);
+			const Transform origin = level * models[i].localTransform();
+			util3d::occupancy2DFromLaserScan(hits, noHits, cv::Point3f(origin.x(), origin.y(), origin.z()), cameraEmpty, cameraOccupied, cellSize_/2.0f, false, 0.0f);
+			if(!cameraEmpty.empty())
+			{
+				empty.push_back(cameraEmpty);
+			}
 		}
-		const cv::Mat hits = obstacleCells;
-		const cv::Mat noHits = groundCells;
-		obstacleCells = cv::Mat();
+		if(!empty.empty())
+		{
+			cv::hconcat(empty, emptyCells);
+		}
 		groundCells = cv::Mat();
-		// Free cells at half the map's cell size, so each map cell gets one at any yaw. Hits only
-		// two cells inside the range from viewPoint, where the free space traced from it reaches.
-		util3d::occupancy2DFromLaserScan(hits, noHits, viewPoint, emptyCells, obstacleCells, cellSize_/2.0f, false, rangeMax_);
 		if(rangeMax_ > 0.0f)
 		{
-			obstacleCells = cellsInRange(obstacleCells, viewPoint, rangeMax_ - 2.0f*cellSize_);
+			obstacleCells = cellsInRange(obstacleCells, rangeMax_);
 		}
 	}
 	UDEBUG("semantic: ground=%d obstacles=%d empty=%d", groundCells.cols, obstacleCells.cols, emptyCells.cols);
@@ -512,7 +529,7 @@ void LocalGridMaker::createLocalMap(
 				emptyCells = cv::Mat();
 			}
 
-			if(!createSemanticCells(node.sensorData(), node.getPose(), viewPoint, groundCells, obstacleCells, emptyCells))
+			if(!createSemanticCells(node.sensorData(), node.getPose(), groundCells, obstacleCells, emptyCells))
 			{
 				createLocalMap(LaserScan(util3d::laserScanFromPointCloud(*cloud, indices), 0, 0.0f), node.getPose(), groundCells, obstacleCells, emptyCells, viewPoint);
 			}
