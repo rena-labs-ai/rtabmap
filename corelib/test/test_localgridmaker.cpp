@@ -1854,3 +1854,28 @@ TEST(LocalGridMakerTest, MarksToTheRangeOfARobotWithTwoCamerasClear)
 	}
 	EXPECT_EQ(occupiedCellsAround(map, personAt, 0.1f), 0);
 }
+
+// A wall marked from up close keeps its marks once the robot backs off and sees it just past the
+// range from its origin, where it no longer marks it.
+TEST(LocalGridMakerTest, MarksPastTheRangeKeepTheirCells)
+{
+	LocalGridMaker maker(parkedRobotParams());
+	LocalGridCache cache;
+	OccupancyGrid map(&cache, parkedRobotParams());
+	const Transform close(0.31f, -0.17f, 0.0f, 0.0f, 0.0f, 1.02f);
+	const Transform backedOff = close * Transform(-0.27f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	const Column wall = {cv::Point2f(0.8f, 0.0f), 0.05f};
+	const cv::Point3f wallAt = util3d::transformPoint(cv::Point3f(wall.center.x, wall.center.y, 0.0f), close);
+	for(int i=0; i<4; ++i)
+	{
+		updateLive(maker, cache, map, floorWithColumnsFromBothEnds({wall}), close);
+	}
+	const int marked = occupiedCellsAround(map, wallAt, 0.1f);
+	ASSERT_GT(marked, 0);
+
+	for(int i=0; i<8; ++i)
+	{
+		updateLive(maker, cache, map, floorWithColumnsFromBothEnds({Column{cv::Point2f(1.07f, 0.0f), 0.05f}}), backedOff);
+	}
+	EXPECT_EQ(occupiedCellsAround(map, wallAt, 0.1f), marked);
+}

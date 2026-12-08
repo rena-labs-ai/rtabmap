@@ -256,6 +256,38 @@ cv::Mat cellsInRange(const cv::Mat & cells, float range)
 	return kept.colRange(0, n);
 }
 
+// The points of free (CV_32FC2) that share no map cell, at any yaw, with a hit (CV_32FC2, the
+// centers of cells of cellSize) past range from the robot.
+cv::Mat freeApartFromHitsPast(const cv::Mat & free, const cv::Mat & hits, float range, float cellSize)
+{
+	std::vector<cv::Vec2f> far;
+	for(int i=0; i<hits.cols; ++i)
+	{
+		const cv::Vec2f & h = hits.at<cv::Vec2f>(0, i);
+		if(uNormSquared(h[0], h[1]) > range*range)
+		{
+			far.push_back(h);
+		}
+	}
+	const float apart = 1.5f*float(M_SQRT2)*cellSize; // half the hit's cell and a map cell, diagonally
+	cv::Mat kept(1, free.cols, CV_32FC2);
+	int n = 0;
+	for(int i=0; i<free.cols; ++i)
+	{
+		const cv::Vec2f & p = free.at<cv::Vec2f>(0, i);
+		bool shared = false;
+		for(size_t j=0; j<far.size() && !shared; ++j)
+		{
+			shared = uNormSquared(p[0]-far[j][0], p[1]-far[j][1]) < apart*apart;
+		}
+		if(!shared)
+		{
+			kept.at<cv::Vec2f>(0, n++) = p;
+		}
+	}
+	return kept.colRange(0, n);
+}
+
 } // namespace
 
 bool LocalGridMaker::createSemanticCells(
@@ -338,6 +370,7 @@ bool LocalGridMaker::createSemanticCells(
 		groundCells = cv::Mat();
 		if(rangeMax_ > 0.0f)
 		{
+			emptyCells = freeApartFromHitsPast(emptyCells, obstacleCells, rangeMax_, cellSize_);
 			obstacleCells = cellsInRange(obstacleCells, rangeMax_);
 		}
 	}
