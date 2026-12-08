@@ -58,7 +58,7 @@ public:
 
 protected:
 	virtual void assemble(const std::list<std::pair<int, Transform> > & newPoses);
-	virtual void clearForFullUpdate();
+	virtual void clearForFullUpdate(const std::map<int, Transform> & poses);
 
 private:
 	struct MapBeforeFullUpdate

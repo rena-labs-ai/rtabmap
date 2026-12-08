@@ -101,12 +101,20 @@ void OccupancyGrid::clear()
 	GlobalMap::clear();
 }
 
-void OccupancyGrid::clearForFullUpdate()
+void OccupancyGrid::clearForFullUpdate(const std::map<int, Transform> & poses)
 {
 	MapBeforeFullUpdate before;
 	if(!livePose_.isNull())
 	{
-		before.anchorId = graph::findNearestNode(assembledNodes(), livePose_);
+		std::map<int, Transform> staying;
+		for(const std::pair<const int, Transform> & node : assembledNodes())
+		{
+			if(poses.find(node.first) != poses.end())
+			{
+				staying.insert(node);
+			}
+		}
+		before.anchorId = graph::findNearestNode(staying, livePose_);
 	}
 	if(before.anchorId > 0)
 	{
@@ -134,19 +142,20 @@ float reach(const cv::Mat & cells, const Transform & pose)
 	return farthest;
 }
 
-// How far the live frame (-1) votes from pose.
-float liveReach(const Transform & pose, const std::map<int, cv::Mat> & emptyLocalMaps, const std::map<int, cv::Mat> & occupiedLocalMaps)
+// How far the local map of pose's node votes from it.
+float viewReach(const std::pair<int, Transform> & pose, const std::map<int, cv::Mat> & emptyLocalMaps, const std::map<int, cv::Mat> & occupiedLocalMaps)
 {
 	return std::max(
-			reach(uValue(emptyLocalMaps, -1, cv::Mat()), pose),
-			reach(uValue(occupiedLocalMaps, -1, cv::Mat()), pose));
+			reach(uValue(emptyLocalMaps, pose.first, cv::Mat()), pose.second),
+			reach(uValue(occupiedLocalMaps, pose.first, cv::Mat()), pose.second));
 }
 
 } // namespace
 
-// The live frame's earlier votes are in no node: in a full update, before the live frame (-1,
-// assembled last) votes, the cells within its reach take back the values they had before, moved
-// as the node that was nearest to it then.
+// The live frame's earlier votes are in no node: in a full update, before the frame in view now
+// (assembled last: the live frame, -1, or else the keyframe just stored) votes, the cells within
+// its reach take back the values they had before, moved as the staying node that was nearest to
+// the live frame then.
 void OccupancyGrid::keepLiveView(
 		const std::pair<int, Transform> & pose,
 		const std::map<int, cv::Mat> & emptyLocalMaps,
@@ -156,10 +165,6 @@ void OccupancyGrid::keepLiveView(
 		cv::Mat & map,
 		cv::Mat & mapInfo)
 {
-	if(pose.first != -1)
-	{
-		return;
-	}
 	livePose_ = pose.second;
 	std::map<int, Transform>::const_iterator anchor = assembledNodes().find(beforeFullUpdate_.anchorId);
 	if(anchor == assembledNodes().end())
@@ -168,7 +173,7 @@ void OccupancyGrid::keepLiveView(
 	}
 	const MapBeforeFullUpdate & before = beforeFullUpdate_;
 	const Transform toBefore = before.anchorPose * anchor->second.inverse();
-	const float radius = liveReach(pose.second, emptyLocalMaps, occupiedLocalMaps);
+	const float radius = viewReach(pose, emptyLocalMaps, occupiedLocalMaps);
 	const cv::Rect around = cv::Rect(
 			cv::Point2i(std::floor((pose.second.x()-radius-xMin)/cellSize_), std::floor((pose.second.y()-radius-yMin)/cellSize_)),
 			cv::Point2i(std::floor((pose.second.x()+radius-xMin)/cellSize_)+1, std::floor((pose.second.y()+radius-yMin)/cellSize_)+1)) &
@@ -446,18 +451,12 @@ void OccupancyGrid::assemble(const std::list<std::pair<int, Transform> > & newPo
 
 	if(!beforeFullUpdate_.map.empty())
 	{
-		for(const std::pair<int, Transform> & pose : newPoses)
-		{
-			if(pose.first != -1)
-			{
-				continue;
-			}
-			const float radius = liveReach(pose.second, emptyLocalMaps, occupiedLocalMaps);
-			minX = std::min(minX, pose.second.x()-radius);
-			minY = std::min(minY, pose.second.y()-radius);
-			maxX = std::max(maxX, pose.second.x()+radius);
-			maxY = std::max(maxY, pose.second.y()+radius);
-		}
+		const Transform & pose = newPoses.back().second;
+		const float radius = viewReach(newPoses.back(), emptyLocalMaps, occupiedLocalMaps);
+		minX = std::min(minX, pose.x()-radius);
+		minY = std::min(minY, pose.y()-radius);
+		maxX = std::max(maxX, pose.x()+radius);
+		maxY = std::max(maxY, pose.y()+radius);
 	}
 
 	cv::Mat map;
@@ -543,7 +542,10 @@ void OccupancyGrid::assemble(const std::list<std::pair<int, Transform> > & newPo
 			}
 			for(std::list<std::pair<int, Transform> >::const_iterator kter = newPoses.begin(); kter!=newPoses.end(); ++kter)
 			{
-				keepLiveView(*kter, emptyLocalMaps, occupiedLocalMaps, xMin, yMin, map, mapInfo);
+				if(std::next(kter) == newPoses.end())
+				{
+					keepLiveView(*kter, emptyLocalMaps, occupiedLocalMaps, xMin, yMin, map, mapInfo);
+				}
 				std::map<int, cv::Mat >::iterator iter = emptyLocalMaps.find(kter->first);
 				std::map<int, cv::Mat >::iterator jter = occupiedLocalMaps.find(kter->first);
 				if(iter != emptyLocalMaps.end() || jter!=occupiedLocalMaps.end())

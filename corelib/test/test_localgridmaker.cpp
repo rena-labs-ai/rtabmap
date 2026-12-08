@@ -1999,3 +1999,79 @@ TEST(LocalGridMakerTest, ClearedMarksAtTheEdgeOfTheLiveReachStayClear)
 	map.update(poses);
 	EXPECT_EQ(occupiedCellsAround(map, cv::Point3f(mark[0]+0.05f, mark[1], 0.0f), 0.01f), 0);
 }
+
+// A full update on a new keyframe comes with no live frame (rtabmap_ros sends the live frame only
+// when it stored no node): the new node stands for it and the marks it cleared stay clear.
+TEST(LocalGridMakerTest, ClearedMarksStayClearThroughAFullUpdateOnAKeyframe)
+{
+	LocalGridMaker maker(parkedRobotParams());
+	LocalGridCache cache;
+	OccupancyGrid map(&cache, parkedRobotParams());
+	const Transform pose(0.31f, -0.17f, 0.0f, 0.0f, 0.0f, 1.02f);
+	const Column wall = {cv::Point2f(0.5f, -0.4f), 0.05f};
+	const Column person = {cv::Point2f(0.6f, 0.3f), 0.05f};
+	std::map<int, Transform> poses;
+	for(int id=1; id<=4; ++id)
+	{
+		addLocalGrid(maker, cache, id, floorWithColumns({wall, person}), pose);
+		poses.insert(std::make_pair(id, pose));
+	}
+	poses.insert(std::make_pair(0, pose));
+	for(int i=0; i<10; ++i)
+	{
+		addLocalGrid(maker, cache, 0, floorWithColumns({wall}), pose);
+		map.update(poses);
+	}
+	const cv::Point3f personAt = util3d::transformPoint(cv::Point3f(person.center.x, person.center.y, 0.0f), pose);
+	ASSERT_EQ(occupiedCellsAround(map, personAt, 0.1f), 0);
+
+	const Transform correction(0.02f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	poses.erase(0);
+	for(std::map<int, Transform>::iterator iter=poses.begin(); iter!=poses.end(); ++iter)
+	{
+		iter->second = correction * pose;
+	}
+	addLocalGrid(maker, cache, 5, floorWithColumns({wall}), correction * pose);
+	poses.insert(std::make_pair(5, correction * pose));
+	ASSERT_TRUE(map.fullUpdateNeeded(poses));
+	map.update(poses);
+	EXPECT_EQ(occupiedCellsAround(map, util3d::transformPoint(personAt, correction), 0.1f), 0);
+}
+
+// The node nearest the live frame can leave the graph in the update that rebuilds the map: the
+// live view is moved as the nearest node that stays.
+TEST(LocalGridMakerTest, ClearedMarksStayClearWhenTheNearestNodeLeaves)
+{
+	LocalGridMaker maker(parkedRobotParams());
+	LocalGridCache cache;
+	OccupancyGrid map(&cache, parkedRobotParams());
+	const Transform pose(0.31f, -0.17f, 0.0f, 0.0f, 0.0f, 1.02f);
+	const Column wall = {cv::Point2f(0.5f, -0.4f), 0.05f};
+	const Column person = {cv::Point2f(0.6f, 0.3f), 0.05f};
+	std::map<int, Transform> poses;
+	for(int id=1; id<=4; ++id)
+	{
+		const Transform nodePose = Transform(0.0f, 0.01f*float(id-1), 0.0f, 0.0f, 0.0f, 0.0f) * pose;
+		addLocalGrid(maker, cache, id, floorWithColumns({wall, person}), nodePose);
+		poses.insert(std::make_pair(id, nodePose));
+	}
+	poses.insert(std::make_pair(0, pose));
+	for(int i=0; i<10; ++i)
+	{
+		addLocalGrid(maker, cache, 0, floorWithColumns({wall}), pose);
+		map.update(poses);
+	}
+	const cv::Point3f personAt = util3d::transformPoint(cv::Point3f(person.center.x, person.center.y, 0.0f), pose);
+	ASSERT_EQ(occupiedCellsAround(map, personAt, 0.1f), 0);
+
+	const Transform correction(0.02f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	poses.erase(1);
+	for(std::map<int, Transform>::iterator iter=poses.begin(); iter!=poses.end(); ++iter)
+	{
+		iter->second = correction * iter->second;
+	}
+	ASSERT_TRUE(map.fullUpdateNeeded(poses));
+	addLocalGrid(maker, cache, 0, floorWithColumns({wall}), correction * pose);
+	map.update(poses);
+	EXPECT_EQ(occupiedCellsAround(map, util3d::transformPoint(personAt, correction), 0.1f), 0);
+}
