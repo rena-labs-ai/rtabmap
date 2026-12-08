@@ -269,6 +269,7 @@ cv::Mat freeApartFromHitsPast(const cv::Mat & free, const cv::Mat & hits, float 
 			far.push_back(h);
 		}
 	}
+	std::sort(far.begin(), far.end(), [](const cv::Vec2f & a, const cv::Vec2f & b) {return a[0] < b[0];});
 	const float apart = 1.5f*float(M_SQRT2)*cellSize; // half the hit's cell and a map cell, diagonally
 	cv::Mat kept(1, free.cols, CV_32FC2);
 	int n = 0;
@@ -276,9 +277,10 @@ cv::Mat freeApartFromHitsPast(const cv::Mat & free, const cv::Mat & hits, float 
 	{
 		const cv::Vec2f & p = free.at<cv::Vec2f>(0, i);
 		bool shared = false;
-		for(size_t j=0; j<far.size() && !shared; ++j)
+		for(std::vector<cv::Vec2f>::const_iterator h = std::lower_bound(far.begin(), far.end(), p[0]-apart,
+				[](const cv::Vec2f & a, float x) {return a[0] < x;}); h!=far.end() && (*h)[0] < p[0]+apart && !shared; ++h)
 		{
-			shared = uNormSquared(p[0]-far[j][0], p[1]-far[j][1]) < apart*apart;
+			shared = uNormSquared(p[0]-(*h)[0], p[1]-(*h)[1]) < apart*apart;
 		}
 		if(!shared)
 		{
