@@ -1966,3 +1966,36 @@ TEST(LocalGridMakerTest, LiveMarksPastTheNodesStayThroughAFullUpdate)
 	map.update(poses);
 	EXPECT_GT(occupiedCellsAround(map, util3d::transformPoint(boxAt, correction), 0.1f), 0);
 }
+
+// A cell the live frame cleared stays clear through a full update when it lies at the edge of the
+// live reach, past where the reach's bounds round down to.
+TEST(LocalGridMakerTest, ClearedMarksAtTheEdgeOfTheLiveReachStayClear)
+{
+	LocalGridCache cache;
+	OccupancyGrid map(&cache, parkedRobotParams());
+	const float cellSize = map.getCellSize();
+	const cv::Vec2f mark(0.5075f, 0.0f);
+	cv::Mat nodeEmpty(1, 2, CV_32FC2);
+	nodeEmpty.at<cv::Vec2f>(0, 0) = cv::Vec2f(-0.9925f, 0.0f);
+	nodeEmpty.at<cv::Vec2f>(0, 1) = cv::Vec2f(-0.9925f, 0.3f);
+	cache.add(1, cv::Mat(), cv::Mat(1, 1, CV_32FC2, mark), nodeEmpty, cellSize);
+	std::map<int, Transform> poses;
+	poses.insert(std::make_pair(1, Transform::getIdentity()));
+	poses.insert(std::make_pair(0, Transform::getIdentity()));
+	for(int i=0; i<4; ++i)
+	{
+		cache.add(0, cv::Mat(), cv::Mat(), cv::Mat(1, 1, CV_32FC2, mark), cellSize);
+		map.update(poses);
+	}
+	ASSERT_EQ(occupiedCellsAround(map, cv::Point3f(mark[0], mark[1], 0.0f), 0.01f), 0);
+
+	const Transform correction(0.05f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	for(std::map<int, Transform>::iterator iter=poses.begin(); iter!=poses.end(); ++iter)
+	{
+		iter->second = correction;
+	}
+	ASSERT_TRUE(map.fullUpdateNeeded(poses));
+	cache.add(0, cv::Mat(), cv::Mat(), cv::Mat(1, 1, CV_32FC2, cv::Vec2f(-0.51f, 0.0f)), cellSize);
+	map.update(poses);
+	EXPECT_EQ(occupiedCellsAround(map, cv::Point3f(mark[0]+0.05f, mark[1], 0.0f), 0.01f), 0);
+}

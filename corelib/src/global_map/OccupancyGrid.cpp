@@ -170,10 +170,9 @@ void OccupancyGrid::keepLiveView(
 	const Transform toBefore = before.anchorPose * anchor->second.inverse();
 	const float radius = liveReach(pose.second, emptyLocalMaps, occupiedLocalMaps);
 	const cv::Rect around = cv::Rect(
-			(pose.second.x()-radius-xMin)/cellSize_,
-			(pose.second.y()-radius-yMin)/cellSize_,
-			2.0f*radius/cellSize_+1,
-			2.0f*radius/cellSize_+1) & cv::Rect(0, 0, map.cols, map.rows);
+			cv::Point2i(std::floor((pose.second.x()-radius-xMin)/cellSize_), std::floor((pose.second.y()-radius-yMin)/cellSize_)),
+			cv::Point2i(std::floor((pose.second.x()+radius-xMin)/cellSize_)+1, std::floor((pose.second.y()+radius-yMin)/cellSize_)+1)) &
+			cv::Rect(0, 0, map.cols, map.rows);
 	const cv::Rect beforeBounds(0, 0, before.map.cols, before.map.rows);
 	for(int y=around.y; y<around.y+around.height; ++y)
 	{
