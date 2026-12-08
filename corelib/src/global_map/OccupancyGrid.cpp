@@ -134,6 +134,14 @@ float reach(const cv::Mat & cells, const Transform & pose)
 	return farthest;
 }
 
+// How far the live frame (-1) votes from pose.
+float liveReach(const Transform & pose, const std::map<int, cv::Mat> & emptyLocalMaps, const std::map<int, cv::Mat> & occupiedLocalMaps)
+{
+	return std::max(
+			reach(uValue(emptyLocalMaps, -1, cv::Mat()), pose),
+			reach(uValue(occupiedLocalMaps, -1, cv::Mat()), pose));
+}
+
 } // namespace
 
 // The live frame's earlier votes are in no node: in a full update, before the live frame (-1,
@@ -160,9 +168,7 @@ void OccupancyGrid::keepLiveView(
 	}
 	const MapBeforeFullUpdate & before = beforeFullUpdate_;
 	const Transform toBefore = before.anchorPose * anchor->second.inverse();
-	const float radius = std::max(
-			reach(uValue(emptyLocalMaps, -1, cv::Mat()), pose.second),
-			reach(uValue(occupiedLocalMaps, -1, cv::Mat()), pose.second));
+	const float radius = liveReach(pose.second, emptyLocalMaps, occupiedLocalMaps);
 	const cv::Rect around = cv::Rect(
 			(pose.second.x()-radius-xMin)/cellSize_,
 			(pose.second.y()-radius-yMin)/cellSize_,
@@ -436,6 +442,22 @@ void OccupancyGrid::assemble(const std::list<std::pair<int, Transform> > & newPo
 					uInsert(occupiedLocalMaps, std::make_pair(iter->first, obstacles));
 				}
 			}
+		}
+	}
+
+	if(!beforeFullUpdate_.map.empty())
+	{
+		for(const std::pair<int, Transform> & pose : newPoses)
+		{
+			if(pose.first != -1)
+			{
+				continue;
+			}
+			const float radius = liveReach(pose.second, emptyLocalMaps, occupiedLocalMaps);
+			minX = std::min(minX, pose.second.x()-radius);
+			minY = std::min(minY, pose.second.y()-radius);
+			maxX = std::max(maxX, pose.second.x()+radius);
+			maxY = std::max(maxY, pose.second.y()+radius);
 		}
 	}
 

@@ -1929,3 +1929,40 @@ TEST(LocalGridMakerTest, ClearedMarksStayClearThroughAFullUpdate)
 	EXPECT_EQ(occupiedCellsAround(map, util3d::transformPoint(personAt, correction), 0.1f), 0);
 	EXPECT_GT(occupiedCellsAround(map, util3d::transformPoint(wallAt, correction), 0.1f), 0);
 }
+
+// The live view kept through a full update reaches past the stored nodes' cells: a box only the
+// live frame saw, behind a robot whose nodes look ahead only, stays marked.
+TEST(LocalGridMakerTest, LiveMarksPastTheNodesStayThroughAFullUpdate)
+{
+	LocalGridMaker maker(parkedRobotParams());
+	LocalGridCache cache;
+	OccupancyGrid map(&cache, parkedRobotParams());
+	const Transform pose(0.31f, -0.17f, 0.0f, 0.0f, 0.0f, 1.02f);
+	const Column box = {cv::Point2f(-0.75f, 0.0f), 0.05f};
+	std::map<int, Transform> poses;
+	for(int id=1; id<=4; ++id)
+	{
+		addLocalGrid(maker, cache, id, floorWithColumns({}), pose);
+		poses.insert(std::make_pair(id, pose));
+	}
+	poses.insert(std::make_pair(0, pose));
+	for(int i=0; i<4; ++i)
+	{
+		addLocalGrid(maker, cache, 0, floorWithColumnsFromBothEnds({box}), pose);
+		map.update(poses);
+	}
+	addLocalGrid(maker, cache, 0, floorWithColumns({}), pose);
+	map.update(poses);
+	const cv::Point3f boxAt = util3d::transformPoint(cv::Point3f(box.center.x, box.center.y, 0.0f), pose);
+	ASSERT_GT(occupiedCellsAround(map, boxAt, 0.1f), 0);
+
+	const Transform correction(0.02f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	for(std::map<int, Transform>::iterator iter=poses.begin(); iter!=poses.end(); ++iter)
+	{
+		iter->second = correction * pose;
+	}
+	ASSERT_TRUE(map.fullUpdateNeeded(poses));
+	addLocalGrid(maker, cache, 0, floorWithColumns({}), correction * pose);
+	map.update(poses);
+	EXPECT_GT(occupiedCellsAround(map, util3d::transformPoint(boxAt, correction), 0.1f), 0);
+}
