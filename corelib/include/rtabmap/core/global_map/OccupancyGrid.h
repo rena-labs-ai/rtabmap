@@ -58,10 +58,32 @@ public:
 
 protected:
 	virtual void assemble(const std::list<std::pair<int, Transform> > & newPoses);
+	virtual void clearForFullUpdate(const std::map<int, Transform> & poses);
 
 private:
+	struct MapBeforeFullUpdate
+	{
+		int anchorId = 0;
+		Transform anchorPose;
+		cv::Mat map;
+		cv::Mat info;
+		float xMin = 0.0f;
+		float yMin = 0.0f;
+	};
+
+	void keepLiveView(
+			const std::pair<int, Transform> & pose,
+			const std::map<int, cv::Mat> & emptyLocalMaps,
+			const std::map<int, cv::Mat> & occupiedLocalMaps,
+			float xMin,
+			float yMin,
+			cv::Mat & map,
+			cv::Mat & mapInfo);
+
 	cv::Mat map_;
 	cv::Mat mapInfo_;
+	Transform livePose_;
+	MapBeforeFullUpdate beforeFullUpdate_;
 
 	float minMapSize_;
 	bool erode_;

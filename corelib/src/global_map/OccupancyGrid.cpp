@@ -26,11 +26,13 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
 #include <rtabmap/core/global_map/OccupancyGrid.h>
+#include <rtabmap/core/Graph.h>
 #include <rtabmap/core/util3d.h>
 #include <rtabmap/core/util3d_filtering.h>
 #include <rtabmap/core/util3d_mapping.h>
 #include <rtabmap/utilite/ULogger.h>
 #include <rtabmap/utilite/UConversion.h>
+#include <rtabmap/utilite/UMath.h>
 #include <rtabmap/utilite/UStl.h>
 #include <rtabmap/utilite/UTimer.h>
 
@@ -94,7 +96,108 @@ void OccupancyGrid::clear()
 {
 	map_ = cv::Mat();
 	mapInfo_ = cv::Mat();
+	livePose_ = Transform();
+	beforeFullUpdate_ = MapBeforeFullUpdate();
 	GlobalMap::clear();
+}
+
+void OccupancyGrid::clearForFullUpdate(const std::map<int, Transform> & poses)
+{
+	MapBeforeFullUpdate before;
+	if(!livePose_.isNull())
+	{
+		std::map<int, Transform> staying;
+		for(const std::pair<const int, Transform> & node : assembledNodes())
+		{
+			if(poses.find(node.first) != poses.end())
+			{
+				staying.insert(node);
+			}
+		}
+		before.anchorId = graph::findNearestNode(staying, livePose_);
+	}
+	if(before.anchorId > 0)
+	{
+		before.anchorPose = assembledNodes().at(before.anchorId);
+		before.map = map_;
+		before.info = mapInfo_;
+		before.xMin = minValues_[0];
+		before.yMin = minValues_[1];
+	}
+	clear();
+	beforeFullUpdate_ = before;
+}
+
+namespace {
+
+// The farthest of cells (CV_32FC2) from pose, in the XY plane.
+float reach(const cv::Mat & cells, const Transform & pose)
+{
+	float farthest = 0.0f;
+	for(int i=0; i<cells.cols; ++i)
+	{
+		const cv::Vec2f & p = cells.at<cv::Vec2f>(0, i);
+		farthest = std::max(farthest, uNorm(p[0]-pose.x(), p[1]-pose.y()));
+	}
+	return farthest;
+}
+
+// How far the local map of pose's node votes from it.
+float viewReach(const std::pair<int, Transform> & pose, const std::map<int, cv::Mat> & emptyLocalMaps, const std::map<int, cv::Mat> & occupiedLocalMaps)
+{
+	return std::max(
+			reach(uValue(emptyLocalMaps, pose.first, cv::Mat()), pose.second),
+			reach(uValue(occupiedLocalMaps, pose.first, cv::Mat()), pose.second));
+}
+
+} // namespace
+
+// The live frame's earlier votes are in no node: in a full update, before the frame in view now
+// (assembled last: the live frame, -1, or else the keyframe just stored) votes, the cells within
+// its reach take back the values they had before, moved as the staying node that was nearest to
+// the live frame then.
+void OccupancyGrid::keepLiveView(
+		const std::pair<int, Transform> & pose,
+		const std::map<int, cv::Mat> & emptyLocalMaps,
+		const std::map<int, cv::Mat> & occupiedLocalMaps,
+		float xMin,
+		float yMin,
+		cv::Mat & map,
+		cv::Mat & mapInfo)
+{
+	livePose_ = pose.second;
+	std::map<int, Transform>::const_iterator anchor = assembledNodes().find(beforeFullUpdate_.anchorId);
+	if(anchor == assembledNodes().end())
+	{
+		return;
+	}
+	const MapBeforeFullUpdate & before = beforeFullUpdate_;
+	const Transform toBefore = before.anchorPose * anchor->second.inverse();
+	const float radius = viewReach(pose, emptyLocalMaps, occupiedLocalMaps);
+	const cv::Rect around = cv::Rect(
+			cv::Point2i(std::floor((pose.second.x()-radius-xMin)/cellSize_), std::floor((pose.second.y()-radius-yMin)/cellSize_)),
+			cv::Point2i(std::floor((pose.second.x()+radius-xMin)/cellSize_)+1, std::floor((pose.second.y()+radius-yMin)/cellSize_)+1)) &
+			cv::Rect(0, 0, map.cols, map.rows);
+	const cv::Rect beforeBounds(0, 0, before.map.cols, before.map.rows);
+	for(int y=around.y; y<around.y+around.height; ++y)
+	{
+		for(int x=around.x; x<around.x+around.width; ++x)
+		{
+			const cv::Point3f center(xMin + (x+0.5f)*cellSize_, yMin + (y+0.5f)*cellSize_, 0.0f);
+			if(uNorm(center.x-pose.second.x(), center.y-pose.second.y()) > radius)
+			{
+				continue;
+			}
+			const cv::Point3f previous = util3d::transformPoint(center, toBefore);
+			const cv::Point2i cell(std::floor((previous.x-before.xMin)/cellSize_), std::floor((previous.y-before.yMin)/cellSize_));
+			if(!beforeBounds.contains(cell))
+			{
+				continue;
+			}
+			map.at<signed char>(y, x) = before.map.at<signed char>(cell.y, cell.x);
+			mapInfo.ptr<float>(y, x)[3] = before.info.ptr<float>(cell.y, cell.x)[3];
+		}
+	}
 }
 
 cv::Mat OccupancyGrid::getMap(float & xMin, float & yMin) const
@@ -346,6 +449,16 @@ void OccupancyGrid::assemble(const std::list<std::pair<int, Transform> > & newPo
 		}
 	}
 
+	if(!beforeFullUpdate_.map.empty())
+	{
+		const Transform & pose = newPoses.back().second;
+		const float radius = viewReach(newPoses.back(), emptyLocalMaps, occupiedLocalMaps);
+		minX = std::min(minX, pose.x()-radius);
+		minY = std::min(minY, pose.y()-radius);
+		maxX = std::max(maxX, pose.x()+radius);
+		maxY = std::max(maxY, pose.y()+radius);
+	}
+
 	cv::Mat map;
 	cv::Mat mapInfo;
 	if(minX != maxX && minY != maxY)
@@ -429,6 +542,10 @@ void OccupancyGrid::assemble(const std::list<std::pair<int, Transform> > & newPo
 			}
 			for(std::list<std::pair<int, Transform> >::const_iterator kter = newPoses.begin(); kter!=newPoses.end(); ++kter)
 			{
+				if(std::next(kter) == newPoses.end())
+				{
+					keepLiveView(*kter, emptyLocalMaps, occupiedLocalMaps, xMin, yMin, map, mapInfo);
+				}
 				std::map<int, cv::Mat >::iterator iter = emptyLocalMaps.find(kter->first);
 				std::map<int, cv::Mat >::iterator jter = occupiedLocalMaps.find(kter->first);
 				if(iter != emptyLocalMaps.end() || jter!=occupiedLocalMaps.end())
@@ -601,6 +718,7 @@ void OccupancyGrid::assemble(const std::list<std::pair<int, Transform> > & newPo
 		}
 	}
 
+	beforeFullUpdate_ = MapBeforeFullUpdate();
 	UDEBUG("Occupancy Grid update time = %f s", timer.ticks());
 }
 
