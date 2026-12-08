@@ -33,6 +33,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rtabmap/core/util2d.h>
 #include <rtabmap/utilite/ULogger.h>
 #include <rtabmap/utilite/UConversion.h>
+#include <rtabmap/utilite/UMath.h>
 #include <rtabmap/utilite/UStl.h>
 #include <rtabmap/utilite/UTimer.h>
 
@@ -238,6 +239,23 @@ void forEachLabelledPoint(const SensorData & data, const std::vector<float> & ro
 	}
 }
 
+// The points of cells (CV_32FC2) within range of viewPoint.
+cv::Mat cellsInRange(const cv::Mat & cells, const cv::Point3f & viewPoint, float range)
+{
+	cv::Mat kept(1, cells.cols, CV_32FC2);
+	int n = 0;
+	for(int i=0; i<cells.cols; ++i)
+	{
+		const cv::Vec2f & p = cells.at<cv::Vec2f>(0, i);
+		if(uNormSquared(p[0]-viewPoint.x, p[1]-viewPoint.y) > range*range)
+		{
+			continue;
+		}
+		kept.at<cv::Vec2f>(0, n++) = p;
+	}
+	return kept.colRange(0, n);
+}
+
 } // namespace
 
 bool LocalGridMaker::createSemanticCells(
@@ -298,7 +316,13 @@ bool LocalGridMaker::createSemanticCells(
 		const cv::Mat noHits = groundCells;
 		obstacleCells = cv::Mat();
 		groundCells = cv::Mat();
-		util3d::occupancy2DFromLaserScan(hits, noHits, viewPoint, emptyCells, obstacleCells, cellSize_, false, rangeMax_);
+		// Free cells at half the map's cell size, so each map cell gets one at any yaw. Hits only
+		// two cells inside the range from viewPoint, where the free space traced from it reaches.
+		util3d::occupancy2DFromLaserScan(hits, noHits, viewPoint, emptyCells, obstacleCells, cellSize_/2.0f, false, rangeMax_);
+		if(rangeMax_ > 0.0f)
+		{
+			obstacleCells = cellsInRange(obstacleCells, viewPoint, rangeMax_ - 2.0f*cellSize_);
+		}
 	}
 	UDEBUG("semantic: ground=%d obstacles=%d empty=%d", groundCells.cols, obstacleCells.cols, emptyCells.cols);
 	return true;
