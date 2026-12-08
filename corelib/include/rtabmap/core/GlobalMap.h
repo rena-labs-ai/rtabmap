@@ -122,6 +122,9 @@ protected:
 	/** @brief Subclass hook: merge @p newPoses into the global map; call @ref addAssembledNode(). */
 	virtual void assemble(const std::list<std::pair<int, Transform> > & newPoses) = 0;
 
+	/** @brief Clears the map before a full update assembles every node again; @ref clear() by default. */
+	virtual void clearForFullUpdate();
+
 	/** @return Cached local grids keyed by node id. */
 	const std::map<int, LocalGrid> & cache() const {return cache_->localGrids();}
 

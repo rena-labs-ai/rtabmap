@@ -90,6 +90,11 @@ void GlobalMap::clear()
 	maxValues_[0] = maxValues_[1] = maxValues_[2] = 0.0;
 }
 
+void GlobalMap::clearForFullUpdate()
+{
+	clear();
+}
+
 unsigned long GlobalMap::getMemoryUsed() const
 {
 	unsigned long memoryUsage = 0;
@@ -133,7 +138,7 @@ bool GlobalMap::update(const std::map<int, Transform> & poses)
 	if(fullUpdateNeeded(poses))
 	{
 		// clear all but keep cache
-		clear();
+		clearForFullUpdate();
 	}
 
 	std::list<std::pair<int, Transform> > orderedPoses;
