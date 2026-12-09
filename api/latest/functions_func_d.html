@@ -33,7 +33,7 @@
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.24.2</span>
+   <div id="projectname">RTAB-Map<span id="projectnumber">&#160;0.25.3</span>
    </div>
    <div id="projectbrief">Real-Time Appearance-Based Mapping</div>
   </td>
@@ -116,6 +116,7 @@ $(document).ready(function(){initNavTree('functions_func_d.html',''); initResiza
 <li>defaultBRISKPatternScale()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a697a20070d22285dfe9a3b70495b3883">rtabmap::Parameters</a></li>
 <li>defaultBRISKThresh()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a4e7f9cdbc4f3297c47f8f4e3594d61ef">rtabmap::Parameters</a></li>
 <li>defaultData()&#160;:&#160;<a class="el" href="classrtabmap_1_1Statistics.html#a917322822da5565f5c7438849f307c4f">rtabmap::Statistics</a></li>
+<li>defaultDbDescriptorQuantization()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a3a61621924dadc09857eb3cc066f3f73">rtabmap::Parameters</a></li>
 <li>defaultDbSqlite3CacheSize()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a5a884b150b992f3036e0edd2af41f982">rtabmap::Parameters</a></li>
 <li>defaultDbSqlite3InMemory()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a6328492132d4c825c2686be9b14a887f">rtabmap::Parameters</a></li>
 <li>defaultDbSqlite3JournalMode()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a092819342dd9653df6c864f005a54002">rtabmap::Parameters</a></li>
@@ -259,6 +260,7 @@ $(document).ready(function(){initNavTree('functions_func_d.html',''); initResiza
 <li>defaultMarkerAprilTagDebug()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#ac64439e547bca975dffbc4e1e2d7d323">rtabmap::Parameters</a></li>
 <li>defaultMarkerAprilTagDecodeSharpening()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#ac71c241a47b182a2397b667aecc2db60">rtabmap::Parameters</a></li>
 <li>defaultMarkerAprilTagNThreads()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a2bbec969b470dce7e649350ad6cec3ba">rtabmap::Parameters</a></li>
+<li>defaultMarkerAprilTagOpenCVPnP()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#afcea12297596139becfeb3a694c541e8">rtabmap::Parameters</a></li>
 <li>defaultMarkerAprilTagQuadDecimate()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#af1bf0c1f974d3a6f7af71ba86e362054">rtabmap::Parameters</a></li>
 <li>defaultMarkerAprilTagQuadSigma()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a46902165a0506cf367120c75fc0bdadb">rtabmap::Parameters</a></li>
 <li>defaultMarkerAprilTagRefineEdges()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#ace2768173b1e4dd7c4c90313df1a6687">rtabmap::Parameters</a></li>
@@ -515,6 +517,20 @@ $(document).ready(function(){initNavTree('functions_func_d.html',''); initResiza
 <li>defaultOdomViso2MatchRefinement()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#ad0ee385292880d42488589f00f820335">rtabmap::Parameters</a></li>
 <li>defaultOdomViso2RansacIters()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a0dfa5c17449e9e07f21ec6cdbb637e71">rtabmap::Parameters</a></li>
 <li>defaultOdomViso2Reweighting()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#acca03777ae8d44bbb151efe95d866370">rtabmap::Parameters</a></li>
+<li>defaultOnnxDescriptorDim()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a68a6f936ec0c232d9982cf130cd61e44">rtabmap::Parameters</a></li>
+<li>defaultOnnxDescriptorModelPath()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a9517148cc86460c4914afe8c2a677048">rtabmap::Parameters</a></li>
+<li>defaultOnnxDetectorModelPath()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a2e19c7dd8dba6b234c25df2f4966c4fb">rtabmap::Parameters</a></li>
+<li>defaultOnnxDetectorThreshold()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a8fbe1252a0f79fd3e7ba58d580ba21ca">rtabmap::Parameters</a></li>
+<li>defaultOnnxMatcherModelPath()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a60f4074d107f39ae5c4c2392b75ca2f3">rtabmap::Parameters</a></li>
+<li>defaultOnnxMatcherThreshold()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#ab11db9afd2b25642d243018735069143">rtabmap::Parameters</a></li>
+<li>defaultOnnxOpenVINOCachePath()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#ad3cf492ea43095bdccf37d3ad21eaa4f">rtabmap::Parameters</a></li>
+<li>defaultOnnxOpenVINODevice()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a7989ae6723ca563f3c9fd6d6ffeacc78">rtabmap::Parameters</a></li>
+<li>defaultOnnxOpenVINOLibraryPath()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#abeea2737a4b2bfa0636ff0ac641207c6">rtabmap::Parameters</a></li>
+<li>defaultOnnxOpenVINOPrecision()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#ad115df375653afc4f20170805d3bbae1">rtabmap::Parameters</a></li>
+<li>defaultOnnxProvider()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a31ac2bcca4a7cb387b96b50040368698">rtabmap::Parameters</a></li>
+<li>defaultOnnxTensorRTCachePath()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a8f55002ba42efa0870e90de885db550d">rtabmap::Parameters</a></li>
+<li>defaultOnnxTensorRTFp16()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#af9fad20ffa531249b23058e1e6b18de4">rtabmap::Parameters</a></li>
+<li>defaultOnnxTensorRTMaxKeypoints()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a82c1aa98c66fec5e1d545007467579f7">rtabmap::Parameters</a></li>
 <li>defaultOptimizerBaseline()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a62219439aa503751ef54d6476e0ef5c2">rtabmap::Parameters</a></li>
 <li>defaultOptimizerDisparityVariance()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a9b2bf1254c87e79d358dd45a27d92254">rtabmap::Parameters</a></li>
 <li>defaultOptimizerEpsilon()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a8fb0df24ed2d24a013abc03828f43acc">rtabmap::Parameters</a></li>
@@ -556,6 +572,7 @@ $(document).ready(function(){initNavTree('functions_func_d.html',''); initResiza
 <li>defaultRGBDGoalReachedRadius()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#aef2ac63e326b9fd31c4aecd71c57a485">rtabmap::Parameters</a></li>
 <li>defaultRGBDGoalsSavedInUserData()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#afeb3cc8064aa5bcb10b547565764f938">rtabmap::Parameters</a></li>
 <li>defaultRGBDInvertedReg()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a8a43f35d5d3ff84ea040d11c67f06cd3">rtabmap::Parameters</a></li>
+<li>defaultRGBDLandmarkMaxNormalError()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a737b67efbee2bc1514e3f1e7fe38fa35">rtabmap::Parameters</a></li>
 <li>defaultRGBDLinearSpeedUpdate()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#aaf25ea9452edef26470859b2fa3a18b0">rtabmap::Parameters</a></li>
 <li>defaultRGBDLinearUpdate()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a6a5e27ec1dd5895cdc044b15f933847c">rtabmap::Parameters</a></li>
 <li>defaultRGBDLocalBundleOnLoopClosure()&#160;:&#160;<a class="el" href="classrtabmap_1_1Parameters.html#a3a04224f5cae1e13997bed67bfdf2421">rtabmap::Parameters</a></li>
@@ -739,7 +756,7 @@ $(document).ready(function(){initNavTree('functions_func_d.html',''); initResiza
 <li>deserialize()&#160;:&#160;<a class="el" href="classrtabmap_1_1CameraModel.html#a490dc97ca8aa55d96324eb6612ccfd30">rtabmap::CameraModel</a>, <a class="el" href="classrtabmap_1_1StereoCameraModel.html#a7467f3a9a7961e643d0cd152286a13dd">rtabmap::StereoCameraModel</a></li>
 <li>deserializeData()&#160;:&#160;<a class="el" href="classrtabmap_1_1Statistics.html#a167ea0c3bc76865e90624323e72399c7">rtabmap::Statistics</a></li>
 <li>deserializeIndex()&#160;:&#160;<a class="el" href="classrtabmap_1_1VWDictionary.html#a3af1cce90b50dcb0f9dcd77e1fb08aad">rtabmap::VWDictionary</a></li>
-<li>detectMoreLoopClosures()&#160;:&#160;<a class="el" href="classrtabmap_1_1Rtabmap.html#a600d86ab2a67fa08d6a1e726380948ea">rtabmap::Rtabmap</a></li>
+<li>detectMoreLoopClosures()&#160;:&#160;<a class="el" href="classrtabmap_1_1Rtabmap.html#ab709580881090709e3e2b16ea647e762">rtabmap::Rtabmap</a></li>
 <li>disableBilateralFiltering()&#160;:&#160;<a class="el" href="classrtabmap_1_1SensorCaptureThread.html#a57beeb2c34d4430e37da05ef8e400a9b">rtabmap::SensorCaptureThread</a></li>
 <li>disableFeatureDetection()&#160;:&#160;<a class="el" href="classrtabmap_1_1SensorCaptureThread.html#aeddec5c0c55aab261b31d0a980a7d327">rtabmap::SensorCaptureThread</a></li>
 <li>disableIMUFiltering()&#160;:&#160;<a class="el" href="classrtabmap_1_1IMUThread.html#a7934573b7f4899278f1b048cf9a686bc">rtabmap::IMUThread</a>, <a class="el" href="classrtabmap_1_1SensorCaptureThread.html#a75c2426adc532854f1d7119256b1cf0d">rtabmap::SensorCaptureThread</a></li>

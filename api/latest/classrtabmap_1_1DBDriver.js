@@ -5,6 +5,7 @@ var classrtabmap_1_1DBDriver =
     [ "isInMemory", "classrtabmap_1_1DBDriver.html#a0ecd6182f404d8e6822b66a54f1d248a", null ],
     [ "getUrl", "classrtabmap_1_1DBDriver.html#a79365611bce06aeda0d078641be89cab", null ],
     [ "getTargetVersion", "classrtabmap_1_1DBDriver.html#a456bc49e8e60e0c754078a4b09e3f1a1", null ],
+    [ "getDescriptorQuantization", "classrtabmap_1_1DBDriver.html#adfb2be62c1b2171887240f6eae0c79da", null ],
     [ "asyncSave", "classrtabmap_1_1DBDriver.html#ad1510e157f3ab8df3284528369a6d88f", null ],
     [ "asyncSave", "classrtabmap_1_1DBDriver.html#a88eee22aa9707a6993f734fe29f6af5d", null ],
     [ "emptyTrashes", "classrtabmap_1_1DBDriver.html#ab4a0036162994c2ef76d4236e2a7ea0a", null ],
@@ -31,5 +32,7 @@ var classrtabmap_1_1DBDriver =
     [ "getDatabaseVersion", "classrtabmap_1_1DBDriver.html#a9adb7be1463016917f24a3db5f1e8264", null ],
     [ "executeNoResult", "classrtabmap_1_1DBDriver.html#a835fc23bd4f6532af71f3aadfb8037d8", null ],
     [ "loadSignature", "classrtabmap_1_1DBDriver.html#a0a713d7a6dabdcfbb8d733dba2a20120", null ],
-    [ "loadLinks", "classrtabmap_1_1DBDriver.html#aab00d50127b8b5bb92f8605e35aaca4d", null ]
+    [ "loadWords", "classrtabmap_1_1DBDriver.html#a2c8c20438b138bbb801b9531e106e51c", null ],
+    [ "loadLinks", "classrtabmap_1_1DBDriver.html#aab00d50127b8b5bb92f8605e35aaca4d", null ],
+    [ "getLastWordId", "classrtabmap_1_1DBDriver.html#ae79adf5a2454a62d323d80d4e4f8a4fb", null ]
 ];
