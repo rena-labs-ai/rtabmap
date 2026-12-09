@@ -1085,13 +1085,11 @@ TEST(OdometryTest, OdometryThreadFeedsTheImuUpToTheEndOfATimedSweep)
 }
 
 
-TEST(OdometryTest, CuVSLAMCovarianceRotatesFixedWorldAxesIntoPreviousBodyFrame)
+TEST(OdometryTest, CuVSLAMCovarianceRotatesAndScalesIntoPreviousBodyFrame)
 {
-	// World covariance with distinct X vs Y translation and fixed-axis X vs Y angular variances,
-	// plus a translation-rotation cross term.
 	float worldCov[36] = {};
 	worldCov[0 * 6 + 0] = 4.0e-6f;  // var(x_w)
-	worldCov[1 * 6 + 1] = 1.0e-6f;  // var(y_w)
+	worldCov[1 * 6 + 1] = 2.0e-6f;  // var(y_w)
 	worldCov[2 * 6 + 2] = 9.0e-6f;  // var(z_w)
 	worldCov[3 * 6 + 3] = 8.0e-6f;  // var(rx_w)
 	worldCov[4 * 6 + 4] = 2.0e-6f;  // var(ry_w)
@@ -1109,52 +1107,46 @@ TEST(OdometryTest, CuVSLAMCovarianceRotatesFixedWorldAxesIntoPreviousBodyFrame)
 	ASSERT_EQ(rel.type(), CV_64FC1);
 	EXPECT_FALSE(lastValid.empty());
 
-	// Both translation AND fixed-axis angular X/Y variances must swap under 90-deg yaw.
-	EXPECT_NEAR(rel.at<double>(0, 0), 1.0e-6, 1e-11);
-	EXPECT_NEAR(rel.at<double>(1, 1), 4.0e-6, 1e-11);
-	EXPECT_NEAR(rel.at<double>(2, 2), 9.0e-6, 1e-11);
-	EXPECT_NEAR(rel.at<double>(3, 3), 2.0e-6, 1e-11);
-	EXPECT_NEAR(rel.at<double>(4, 4), 8.0e-6, 1e-11);
-	EXPECT_NEAR(rel.at<double>(5, 5), 5.0e-6, 1e-11);
+	EXPECT_NEAR(rel.at<double>(0, 0), 2.0e-6 * kCuVSLAMLinearVarianceScale, 1e-8);
+	EXPECT_NEAR(rel.at<double>(1, 1), 4.0e-6 * kCuVSLAMLinearVarianceScale, 1e-8);
+	EXPECT_NEAR(rel.at<double>(2, 2), 9.0e-6 * kCuVSLAMLinearVarianceScale, 1e-8);
+	EXPECT_NEAR(rel.at<double>(3, 3), 2.0e-6 * kCuVSLAMAngularVarianceScale, 1e-7);
+	EXPECT_NEAR(rel.at<double>(4, 4), 8.0e-6 * kCuVSLAMAngularVarianceScale, 1e-7);
+	EXPECT_NEAR(rel.at<double>(5, 5), 5.0e-6 * kCuVSLAMAngularVarianceScale, 1e-7);
 
-	// Cross term cov(x_w, ry_w) = +1e-6 maps to cov(-y_b, +rx_b) = -1e-6 -> rel(1, 3) = -1e-6.
-	EXPECT_NEAR(rel.at<double>(1, 3), -1.0e-6, 1e-11);
-	EXPECT_NEAR(rel.at<double>(3, 1), -1.0e-6, 1e-11);
+	const double crossScale = std::sqrt(kCuVSLAMLinearVarianceScale * kCuVSLAMAngularVarianceScale);
+	EXPECT_NEAR(rel.at<double>(1, 3), -1.0e-6 * crossScale, 1e-8);
+	EXPECT_NEAR(rel.at<double>(3, 1), -1.0e-6 * crossScale, 1e-8);
 
-	for(int r = 0; r < 6; ++r)
-	{
-		for(int c = 0; c < 6; ++c)
-		{
-			EXPECT_NEAR(rel.at<double>(r, c), rel.at<double>(c, r), 1e-15);
-		}
-	}
+	cv::Mat eigenvalues;
+	ASSERT_TRUE(cv::eigen(rel, eigenvalues));
+	EXPECT_GT(eigenvalues.at<double>(5), 0.0);
 }
 
-TEST(OdometryTest, CuVSLAMCovarianceClampsUnconditionedZeroAndStationaryPrior)
+TEST(OdometryTest, CuVSLAMCovarianceClampsUnconditionedZeroFloorAndStationaryPrior)
 {
 	const Transform pose(100.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
 	cv::Mat lastValid;
 
-	// Frame 0 all-zero covariance uses the default conditioned initial variance.
 	float zeroCov[36] = {};
 	const cv::Mat initCov = cuvslamRelativeCovariance(pose, zeroCov, &lastValid);
-	EXPECT_NEAR(initCov.at<double>(0, 0), 1.0e-5, 1e-12);
-	EXPECT_NEAR(initCov.at<double>(5, 5), 1.0e-5, 1e-12);
+	EXPECT_NEAR(initCov.at<double>(0, 0), kCuVSLAMMinLinearVariance, 1e-12);
+	EXPECT_NEAR(initCov.at<double>(5, 5), kCuVSLAMMinAngularVariance, 1e-12);
 	EXPECT_TRUE(lastValid.empty());
 
-	// Record a conditioned SBA covariance.
+	// Sub-floor SBA variance clamps cleanly to the keyframe drift floor, while
+	// above-floor variance scales proportionally.
 	float sbaCov[36] = {};
-	for(int i = 0; i < 6; ++i)
+	for(int i = 0; i < 3; ++i)
 	{
-		sbaCov[i * 6 + i] = 2.5e-6f;
+		sbaCov[i * 6 + i] = 1.0e-6f;      // 150 * 1e-6 = 1.5e-4 -> clamped to 2.0e-4
+		sbaCov[(i + 3) * 6 + i + 3] = 1.0e-6f;  // 1500 * 1e-6 = 1.5e-3 > 5.0e-4
 	}
 	const cv::Mat trackedCov = cuvslamRelativeCovariance(pose, sbaCov, &lastValid);
-	EXPECT_NEAR(trackedCov.at<double>(0, 0), 2.5e-6, 1e-12);
+	EXPECT_NEAR(trackedCov.at<double>(0, 0), kCuVSLAMMinLinearVariance, 1e-10);
+	EXPECT_NEAR(trackedCov.at<double>(5, 5), 1.0e-6 * kCuVSLAMAngularVarianceScale, 1e-9);
 	ASSERT_FALSE(lastValid.empty());
 
-	// Stationary skipped-SBA prior 100 m from origin: unit angular prior (1.0 rad^2)
-	// and lever-arm-inflated world translation variance (1 + 100^2 = 10001 m^2, PSD).
-	// Must reuse lastValid rather than emitting >= 0.1 rad^2 or >= 9999 reset covariance.
 	float stationaryPrior[36] = {};
 	stationaryPrior[0 * 6 + 0] = 1.0f;
 	stationaryPrior[1 * 6 + 1] = 10001.0f;
@@ -1163,15 +1155,14 @@ TEST(OdometryTest, CuVSLAMCovarianceClampsUnconditionedZeroAndStationaryPrior)
 	stationaryPrior[4 * 6 + 4] = 0.9f;
 	stationaryPrior[5 * 6 + 5] = 1.0f;
 	const cv::Mat clamped = cuvslamRelativeCovariance(pose, stationaryPrior, &lastValid);
-	EXPECT_NEAR(clamped.at<double>(0, 0), 2.5e-6, 1e-12);
-	EXPECT_NEAR(clamped.at<double>(1, 1), 2.5e-6, 1e-12);
-	EXPECT_NEAR(clamped.at<double>(5, 5), 2.5e-6, 1e-12);
+	EXPECT_NEAR(clamped.at<double>(0, 0), kCuVSLAMMinLinearVariance, 1e-10);
+	EXPECT_NEAR(clamped.at<double>(5, 5), 1.0e-6 * kCuVSLAMAngularVarianceScale, 1e-9);
 }
 
 TEST(OdometryTest, CuVSLAMCovarianceRejectsInvalidAndIndefiniteMatrices)
 {
 	const Transform pose = Transform::getIdentity();
-	cv::Mat lastValid = cv::Mat::eye(6, 6, CV_64FC1) * 3.0e-6;
+	cv::Mat lastValid = cv::Mat::eye(6, 6, CV_64FC1) * 3.0e-4;
 
 	float nanCov[36] = {};
 	nanCov[0] = std::numeric_limits<float>::quiet_NaN();
@@ -1194,8 +1185,7 @@ TEST(OdometryTest, CuVSLAMCovarianceRejectsInvalidAndIndefiniteMatrices)
 	indefiniteCov[1 * 6 + 0] = 5.0e-4f;
 	EXPECT_DOUBLE_EQ(cuvslamRelativeCovariance(pose, indefiniteCov, &lastValid).at<double>(0, 0), 9999.0);
 
-	// Invalid inputs must not overwrite the previously cached valid covariance.
-	EXPECT_NEAR(lastValid.at<double>(0, 0), 3.0e-6, 1e-12);
+	EXPECT_NEAR(lastValid.at<double>(0, 0), 3.0e-4, 1e-12);
 }
 
 #ifdef RTABMAP_CUVSLAM

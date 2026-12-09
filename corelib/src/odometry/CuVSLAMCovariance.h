@@ -37,8 +37,14 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <opencv2/core.hpp>
 
 #include <algorithm>
+#include <cmath>
 
 namespace rtabmap {
+
+inline constexpr double kCuVSLAMLinearVarianceScale = 150.0;
+inline constexpr double kCuVSLAMAngularVarianceScale = 1500.0;
+inline constexpr double kCuVSLAMMinLinearVariance = 2e-4;
+inline constexpr double kCuVSLAMMinAngularVariance = 5e-4;
 
 inline cv::Mat cuvslamHighCovariance()
 {
@@ -47,12 +53,18 @@ inline cv::Mat cuvslamHighCovariance()
 
 inline cv::Mat cuvslamDefaultInitialCovariance()
 {
-	return cv::Mat::eye(6, 6, CV_64FC1) * 1e-5;
+	cv::Mat cov = cv::Mat::zeros(6, 6, CV_64FC1);
+	for(int i = 0; i < 3; ++i)
+	{
+		cov.at<double>(i, i) = kCuVSLAMMinLinearVariance;
+		cov.at<double>(i + 3, i + 3) = kCuVSLAMMinAngularVariance;
+	}
+	return cov;
 }
 
 // Converts cuVSLAM's 6x6 row-major world_from_rig covariance (world translation
 // and fixed-axis world rotation in radians) into the incremental step covariance
-// in previousPose's body frame.
+// in previousPose's body frame, scaled to 1 Hz SLAM keyframe drift.
 inline cv::Mat cuvslamRelativeCovariance(
     const Transform & previousPose,
     const float * absoluteCovariance,
@@ -126,6 +138,18 @@ inline cv::Mat cuvslamRelativeCovariance(
 	propagated.topRightCorner<3, 3>() = worldToPrev * conditioned.topRightCorner<3, 3>() * prevToWorld;
 	propagated.bottomLeftCorner<3, 3>() = propagated.topRightCorner<3, 3>().transpose();
 	propagated.bottomRightCorner<3, 3>() = worldToPrev * conditioned.bottomRightCorner<3, 3>() * prevToWorld;
+
+	// cuVSLAM's single-frame bundle-adjustment variance (~1e-6) makes odometry links ~1000x
+	// stiffer than visual loop closures, so scale it to 1 Hz keyframe drift.
+	Eigen::Matrix<double, 6, 1> scaleDiag;
+	scaleDiag.head<3>().setConstant(std::sqrt(kCuVSLAMLinearVarianceScale));
+	scaleDiag.tail<3>().setConstant(std::sqrt(kCuVSLAMAngularVarianceScale));
+	propagated = scaleDiag.asDiagonal() * propagated * scaleDiag.asDiagonal();
+	for(int i = 0; i < 3; ++i)
+	{
+		propagated(i, i) = std::max(propagated(i, i), kCuVSLAMMinLinearVariance);
+		propagated(i + 3, i + 3) = std::max(propagated(i + 3, i + 3), kCuVSLAMMinAngularVariance);
+	}
 	propagated = 0.5 * (propagated + propagated.transpose());
 	if(!propagated.allFinite())
 	{
