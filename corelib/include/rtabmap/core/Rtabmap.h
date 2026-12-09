@@ -1016,6 +1016,7 @@ private:
 
 	void createGlobalScanMap();
 
+	bool isSmallDisplacement(const Transform & t) const;
 	void setupLogFiles(bool overwrite = false);
 	void flushStatisticLogs();
 
@@ -1123,6 +1124,7 @@ private:
 	Transform _lastLocalizationPose;    ///< Corrected odometry pose; in mapping mode, last pose of getLocalOptimizedPoses().
 	int _lastLocalizationNodeId;        ///< Last localization node id (localization mode).
 	bool _localizationApplied;          ///< A localization from the odometry cache has been applied to the map correction, and its link(s) are still in the cache (localization mode). False while it is delayed.
+	bool _stationaryLoopChecked;
 	cv::Mat _localizationCovariance;
 	std::map<int, std::pair<cv::Point3d, Transform> > _gpsGeocentricCache;
 	bool _currentSessionHasGPS;

@@ -32,6 +32,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <opencv2/imgproc/imgproc.hpp>
 
+#include <utility>
+
 namespace rtabmap {
 
 OnnxDescriptor::OnnxDescriptor(const ParametersMap & parameters) :
@@ -147,37 +149,48 @@ bool OnnxDescriptor::prepareInputs(const cv::Mat & image, std::vector<OnnxTensor
 	tensor.name = input.name;
 	tensor.type = input.type;
 	tensor.shape = channelsLast?std::vector<int64_t>{1, H, W, C}:std::vector<int64_t>{1, C, H, W};
-	const size_t count = (size_t)C*H*W;
+	const size_t planePixels = (size_t)H*W;
+	const size_t count = (size_t)C*planePixels;
 	if(tensor.type == OnnxTensor::kFloat32)
 	{
 		tensor.f.resize(count);
+		if(C == 1 || channelsLast)
+		{
+			cv::Mat dst(H, W, CV_MAKETYPE(CV_32F, C), tensor.f.data());
+			img.convertTo(dst, CV_32F, 1.0 / 255.0);
+		}
+		else
+		{
+			cv::Mat img32f;
+			img.convertTo(img32f, CV_32F, 1.0 / 255.0);
+			cv::Mat planes[3] = {
+				cv::Mat(H, W, CV_32FC1, tensor.f.data()),
+				cv::Mat(H, W, CV_32FC1, tensor.f.data() + planePixels),
+				cv::Mat(H, W, CV_32FC1, tensor.f.data() + 2 * planePixels)
+			};
+			cv::split(img32f, planes);
+		}
 	}
 	else
 	{
 		tensor.u8.resize(count);
-	}
-	for(int y=0; y<H; ++y)
-	{
-		const unsigned char * row = img.ptr<unsigned char>(y);
-		for(int x=0; x<W; ++x)
+		if(C == 1 || channelsLast)
 		{
-			for(int c=0; c<C; ++c)
-			{
-				const size_t index = channelsLast?((size_t)y*W + x)*C + c:(size_t)c*H*W + (size_t)y*W + x;
-				const unsigned char value = row[x*C + c];
-				if(tensor.type == OnnxTensor::kFloat32)
-				{
-					tensor.f[index] = float(value) / 255.0f;
-				}
-				else
-				{
-					tensor.u8[index] = value;
-				}
-			}
+			cv::Mat dst(H, W, CV_MAKETYPE(CV_8U, C), tensor.u8.data());
+			img.copyTo(dst);
+		}
+		else
+		{
+			cv::Mat planes[3] = {
+				cv::Mat(H, W, CV_8UC1, tensor.u8.data()),
+				cv::Mat(H, W, CV_8UC1, tensor.u8.data() + planePixels),
+				cv::Mat(H, W, CV_8UC1, tensor.u8.data() + 2 * planePixels)
+			};
+			cv::split(img, planes);
 		}
 	}
 	inputs.clear();
-	inputs.push_back(tensor);
+	inputs.push_back(std::move(tensor));
 	return true;
 }
 

@@ -159,6 +159,12 @@ public:
 			const cv::Mat & covariance,
 			const std::vector<float> & velocity = std::vector<float>(), // vx,vy,vz,vroll,vpitch,vyaw
 			Statistics * stats = 0);
+	bool update(const SensorData & data,
+			const Transform & pose,
+			const cv::Mat & covariance,
+			const std::vector<float> & velocity,
+			Statistics * stats,
+			bool extractFeatures);
 	/**
 	 * @brief Opens or creates a database and loads existing state into WM.
 	 *
@@ -618,6 +624,7 @@ public:
 	 * @see Parameters::kMemLocalizationDataSaved()
 	 */
 	bool isLocalizationDataSaved() const {return _localizationDataSaved;}
+	bool isMarkerDetectionEnabled() const {return _detectMarkers;}
 	/** @return Signature with @p id in WM/STM, or null if not loaded. */
 	const Signature * getSignature(int id) const;
 	/** @return True if @p signatureId is in short-term memory. */
@@ -808,6 +815,11 @@ private:
 			const SensorData & data,
 			const Transform & pose,
 			Statistics * stats = 0);
+	Signature * createSignature(
+			const SensorData & data,
+			const Transform & pose,
+			Statistics * stats,
+			bool extractFeatures);
 
 	//keypoint stuff
 	void disableWordsRef(int signatureId);

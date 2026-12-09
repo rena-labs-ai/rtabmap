@@ -1258,6 +1258,17 @@ bool Memory::update(
 		const std::vector<float> & velocity,
 		Statistics * stats)
 {
+	return update(data, pose, covariance, velocity, stats, true);
+}
+
+bool Memory::update(
+		const SensorData & data,
+		const Transform & pose,
+		const cv::Mat & covariance,
+		const std::vector<float> & velocity,
+		Statistics * stats,
+		bool extractFeatures)
+{
 	UDEBUG("");
 	UTimer timer;
 	UTimer totalTimer;
@@ -1276,7 +1287,7 @@ bool Memory::update(
 	//============================================================
 	// Create a signature with the image received.
 	//============================================================
-	Signature * signature = this->createSignature(data, pose, stats);
+	Signature * signature = this->createSignature(data, pose, stats, extractFeatures);
 	if (signature == 0)
 	{
 		UERROR("Failed to create a signature...");
@@ -1304,7 +1315,7 @@ bool Memory::update(
 	//============================================================
 	if(_incrementalMemory)
 	{
-		if(_similarityThreshold < 1.0f)
+		if(_similarityThreshold < 1.0f && extractFeatures)
 		{
 			this->rehearsal(signature, stats);
 		}
@@ -5503,6 +5514,11 @@ private:
 
 Signature * Memory::createSignature(const SensorData & inputData, const Transform & pose, Statistics * stats)
 {
+	return createSignature(inputData, pose, stats, true);
+}
+
+Signature * Memory::createSignature(const SensorData & inputData, const Transform & pose, Statistics * stats, bool extractFeatures)
+{
 	UDEBUG("");
 	SensorData data = inputData;
 
@@ -5786,7 +5802,7 @@ Signature * Memory::createSignature(const SensorData & inputData, const Transfor
 	}
 	UDEBUG("ratio=%f, meanWordsPerLocation=%d", _badSignRatio, meanWordsPerLocation);
 
-	if(_parallelized && !isIntermediateNode)
+	if(_parallelized && !isIntermediateNode && extractFeatures)
 	{
 		UDEBUG("Start dictionary update thread");
 		preUpdateThread.start();
@@ -5908,7 +5924,12 @@ Signature * Memory::createSignature(const SensorData & inputData, const Transfor
 			(int)data.keypoints().size(), (int)data.keypoints3D().size(), data.descriptors().rows, _useOdometryFeatures?"true":"false");
 	// TODO: do we still need the third and fouth comparisons?
 	// TODO: there is significant repetitive code between the if and the else, could we combine them?!
-	if(!_useOdometryFeatures ||
+	if(!extractFeatures)
+	{
+		// Repeated stationary update: build the local occupancy grid without
+		// running visual feature extraction or dictionary quantization.
+	}
+	else if(!_useOdometryFeatures ||
 		(!_receivingOdometryFeatures && data.keypoints().empty()) ||
 		(int)data.keypoints().size() != data.descriptors().rows ||
 		(!_receivingOdometryFeatures && _feature2D->getType() == Feature2D::kFeatureOrbOctree && data.descriptors().empty()))
@@ -7343,7 +7364,7 @@ Signature * Memory::createSignature(const SensorData & inputData, const Transfor
 	s->sensorData().setEnvSensors(data.envSensors());
 
 	std::vector<GlobalDescriptor> globalDescriptors = data.globalDescriptors();
-	if(!isIntermediateNode && _globalDescriptorExtractor)
+	if(!isIntermediateNode && extractFeatures && _globalDescriptorExtractor)
 	{
 		GlobalDescriptor gdescriptor = _globalDescriptorExtractor->extract(inputData);
 		if(!gdescriptor.data().empty())

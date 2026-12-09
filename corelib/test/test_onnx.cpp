@@ -47,6 +47,7 @@
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cstdlib>
+#include <fstream>
 #include <map>
 #include <memory>
 
@@ -1505,6 +1506,275 @@ TEST(OnnxDescriptor, NetVLADAppearanceOnlyLoopClosure)
 	}
 	std::cerr << "[NetVLAD] Bayes filter: recall at 100% precision = " << recallAt100p * 100.0f << "% (" << tp << "/" << gtPositives
 			<< "), accepted loop closures tp=" << acceptedTp << " fp=" << acceptedFp << "\n";
+}
+
+namespace {
+
+void pbAppendVarint(std::string & out, uint64_t v)
+{
+	while(v >= 0x80)
+	{
+		out.push_back(static_cast<char>((v & 0x7f) | 0x80));
+		v >>= 7;
+	}
+	out.push_back(static_cast<char>(v));
+}
+
+void pbAppendBytes(std::string & out, uint32_t field, const std::string & payload)
+{
+	pbAppendVarint(out, (uint64_t(field) << 3) | 2u);
+	pbAppendVarint(out, payload.size());
+	out.append(payload);
+}
+
+void pbAppendInt(std::string & out, uint32_t field, uint64_t v)
+{
+	pbAppendVarint(out, (uint64_t(field) << 3) | 0u);
+	pbAppendVarint(out, v);
+}
+
+std::string makeIdentityValueInfo(const std::string & name, int elemType, const std::vector<int64_t> & dims)
+{
+	std::string shapeProto;
+	for(size_t i = 0; i < dims.size(); ++i)
+	{
+		std::string dimProto;
+		if(dims[i] >= 0)
+		{
+			pbAppendInt(dimProto, 1, static_cast<uint64_t>(dims[i]));
+		}
+		else
+		{
+			pbAppendBytes(dimProto, 2, uFormat("d%d", int(i)));
+		}
+		pbAppendBytes(shapeProto, 1, dimProto);
+	}
+	std::string tensorProto;
+	pbAppendInt(tensorProto, 1, static_cast<uint64_t>(elemType));
+	pbAppendBytes(tensorProto, 2, shapeProto);
+	std::string typeProto;
+	pbAppendBytes(typeProto, 1, tensorProto);
+	std::string valueInfo;
+	pbAppendBytes(valueInfo, 1, name);
+	pbAppendBytes(valueInfo, 2, typeProto);
+	return valueInfo;
+}
+
+// Writes a minimal self-contained Identity ONNX model (elemType: 1=FLOAT, 2=UINT8).
+std::string writeIdentityOnnx(const std::string & tag, int elemType, const std::vector<int64_t> & dims)
+{
+	std::string node;
+	pbAppendBytes(node, 1, "image");
+	pbAppendBytes(node, 2, "out");
+	pbAppendBytes(node, 4, "Identity");
+
+	std::string graph;
+	pbAppendBytes(graph, 1, node);
+	pbAppendBytes(graph, 2, "identity_graph");
+	pbAppendBytes(graph, 11, makeIdentityValueInfo("image", elemType, dims));
+	pbAppendBytes(graph, 12, makeIdentityValueInfo("out", elemType, dims));
+
+	std::string opset;
+	pbAppendInt(opset, 2, 13);
+
+	std::string model;
+	pbAppendInt(model, 1, 8);
+	pbAppendBytes(model, 7, graph);
+	pbAppendBytes(model, 8, opset);
+
+	const std::string path = test::tempPath(uFormat("test_onnx_%s_%d.onnx", tag.c_str(), test::getPid()));
+	std::ofstream ofs(path.c_str(), std::ios::binary | std::ios::trunc);
+	ofs.write(model.data(), static_cast<std::streamsize>(model.size()));
+	ofs.close();
+	return path;
+}
+
+int currentProcessThreadCount()
+{
+	std::ifstream status("/proc/self/status");
+	std::string line;
+	while(std::getline(status, line))
+	{
+		if(line.compare(0, 8, "Threads:") == 0)
+		{
+			return std::atoi(line.c_str() + 8);
+		}
+	}
+	return -1;
+}
+
+class ExposedOnnxDetector : public OnnxDetector
+{
+public:
+	explicit ExposedOnnxDetector(const ParametersMap & params) : OnnxDetector(params) {}
+	using OnnxDetector::prepareInputs;
+};
+
+}  // namespace
+
+TEST(OnnxSession, SharesGlobalCpuThreadPoolAcrossSessions)
+{
+	const std::string pathA = writeIdentityOnnx("pool_a", 1, {1, 1, -1, -1});
+	const std::string pathB = writeIdentityOnnx("pool_b", 1, {1, 3, -1, -1});
+
+	std::shared_ptr<OnnxSession> first = OnnxSession::get(pathA);
+	ASSERT_TRUE(first.get() != NULL);
+	const int threadsAfterFirst = currentProcessThreadCount();
+
+	std::shared_ptr<OnnxSession> second = OnnxSession::get(pathB);
+	ASSERT_TRUE(second.get() != NULL);
+	const int threadsAfterSecond = currentProcessThreadCount();
+
+	if(threadsAfterFirst > 0 && threadsAfterSecond > 0)
+	{
+		EXPECT_EQ(threadsAfterFirst, threadsAfterSecond)
+				<< "DisablePerSessionThreads should avoid spawning a new CPU pool per Ort::Session";
+	}
+
+	if(OnnxSession::isProviderAvailable(OnnxSession::kProviderCUDA))
+	{
+		OnnxSession::Options cudaOpts;
+		cudaOpts.provider = OnnxSession::kProviderCUDA;
+		std::shared_ptr<OnnxSession> cudaSession = OnnxSession::get(pathA, cudaOpts);
+		ASSERT_TRUE(cudaSession.get() != NULL);
+		if(cudaSession->provider() == OnnxSession::kProviderCUDA)
+		{
+			OnnxTensor in;
+			in.name = "image";
+			in.type = OnnxTensor::kFloat32;
+			in.shape = {1, 1, 2, 3};
+			in.f = {0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f};
+			std::vector<OnnxTensor> outs;
+			ASSERT_TRUE(cudaSession->run({in}, outs));
+			ASSERT_EQ(1u, outs.size());
+			ASSERT_EQ(in.f.size(), outs[0].f.size());
+			for(size_t i = 0; i < in.f.size(); ++i)
+			{
+				EXPECT_NEAR(in.f[i], outs[0].f[i], 1e-6f);
+			}
+		}
+	}
+
+	UFile::erase(pathA);
+	UFile::erase(pathB);
+}
+
+TEST(OnnxDetector, PrepareInputsVectorizedLayoutsAndSubRoi)
+{
+	cv::Mat full(6, 8, CV_8UC1);
+	for(int y = 0; y < full.rows; ++y)
+	{
+		for(int x = 0; x < full.cols; ++x)
+		{
+			full.at<unsigned char>(y, x) = static_cast<unsigned char>(y * 31 + x * 17);
+		}
+	}
+	// Non-continuous ROI to exercise strided convertTo / copyTo paths.
+	cv::Mat roi(full, cv::Rect(2, 1, 4, 3));
+	ASSERT_FALSE(roi.isContinuous());
+
+	struct Case {
+		const char * tag;
+		int elemType;
+		std::vector<int64_t> shape;
+		bool channelsLast;
+		int channels;
+	};
+	const Case cases[] = {
+		{"det_f32_1ch", 1, {1, 1, -1, -1}, false, 1},
+		{"det_f32_3ch_nchw", 1, {1, 3, -1, -1}, false, 3},
+		{"det_f32_3ch_nhwc", 1, {1, -1, -1, 3}, true, 3},
+		{"det_u8_1ch", 2, {1, 1, -1, -1}, false, 1},
+		{"det_u8_3ch_nchw", 2, {1, 3, -1, -1}, false, 3},
+		{"det_u8_3ch_nhwc", 2, {1, -1, -1, 3}, true, 3},
+	};
+
+	for(const Case & tc : cases)
+	{
+		const std::string path = writeIdentityOnnx(tc.tag, tc.elemType, tc.shape);
+		ParametersMap params;
+		params[Parameters::kOnnxDetectorModelPath()] = path;
+		params[Parameters::kOnnxProvider()] = "0";
+		ExposedOnnxDetector det(params);
+		ASSERT_TRUE(det.isModelLoaded()) << tc.tag;
+
+		std::vector<OnnxTensor> inputs;
+		cv::Size modelSize;
+		ASSERT_TRUE(det.prepareInputs(roi, inputs, modelSize)) << tc.tag;
+		ASSERT_EQ(1u, inputs.size());
+		const int H = roi.rows;
+		const int W = roi.cols;
+		const int C = tc.channels;
+		for(int y = 0; y < H; ++y)
+		{
+			for(int x = 0; x < W; ++x)
+			{
+				const unsigned char px = roi.at<unsigned char>(y, x);
+				for(int c = 0; c < C; ++c)
+				{
+					const size_t idx = tc.channelsLast ? ((size_t)y * W + x) * C + c : (size_t)c * H * W + (size_t)y * W + x;
+					if(tc.elemType == 1)
+					{
+						EXPECT_NEAR(float(px) / 255.0f, inputs[0].f[idx], 1e-6f) << tc.tag << " idx=" << idx;
+					}
+					else
+					{
+						EXPECT_EQ(px, inputs[0].u8[idx]) << tc.tag << " idx=" << idx;
+					}
+				}
+			}
+		}
+		UFile::erase(path);
+	}
+}
+
+TEST(OnnxDescriptor, PrepareInputsVectorizedRgbLayouts)
+{
+	cv::Mat bgr(3, 4, CV_8UC3);
+	for(int y = 0; y < bgr.rows; ++y)
+	{
+		for(int x = 0; x < bgr.cols; ++x)
+		{
+			bgr.at<cv::Vec3b>(y, x) = cv::Vec3b(
+				static_cast<unsigned char>(10 + y * 20 + x),       // B
+				static_cast<unsigned char>(80 + y * 15 + x * 3),   // G
+				static_cast<unsigned char>(160 + y * 10 + x * 5)); // R
+		}
+	}
+
+	for(int layout = 0; layout < 2; ++layout)
+	{
+		const bool channelsLast = layout == 1;
+		const std::vector<int64_t> shape = channelsLast
+				? std::vector<int64_t>{1, -1, -1, 3}
+				: std::vector<int64_t>{1, 3, -1, -1};
+		const std::string path = writeIdentityOnnx(channelsLast ? "desc_nhwc" : "desc_nchw", 1, shape);
+		ParametersMap params;
+		params[Parameters::kOnnxDescriptorModelPath()] = path;
+		params[Parameters::kOnnxDescriptorDim()] = "0";
+		params[Parameters::kOnnxProvider()] = "0";
+		OnnxDescriptor extractor(params);
+		GlobalDescriptor gd = extractor.extract(SensorData(bgr));
+		ASSERT_FALSE(gd.data().empty());
+		const int H = bgr.rows;
+		const int W = bgr.cols;
+		ASSERT_EQ(3 * H * W, gd.data().cols);
+		const float * out = gd.data().ptr<float>(0);
+		for(int y = 0; y < H; ++y)
+		{
+			for(int x = 0; x < W; ++x)
+			{
+				const cv::Vec3b px = bgr.at<cv::Vec3b>(y, x);
+				const unsigned char rgb[3] = {px[2], px[1], px[0]};
+				for(int c = 0; c < 3; ++c)
+				{
+					const size_t idx = channelsLast ? ((size_t)y * W + x) * 3 + c : (size_t)c * H * W + (size_t)y * W + x;
+					EXPECT_NEAR(float(rgb[c]) / 255.0f, out[idx], 1e-6f);
+				}
+			}
+		}
+		UFile::erase(path);
+	}
 }
 
 #endif  // RTABMAP_ONNXRUNTIME
