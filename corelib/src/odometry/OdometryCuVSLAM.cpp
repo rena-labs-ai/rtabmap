@@ -35,6 +35,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <mutex>
@@ -50,7 +51,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "rtabmap/core/StereoCameraModel.h"
 #include "rtabmap/core/Transform.h"
 
-#include <Eigen/Eigenvalues>
+#include "odometry/CuVSLAMCovariance.h"
+
 #include <cuvslam/cuvslam2.h>
 #include <cuvslam/cuvslam_gpu.h>
 #include <cuda_runtime.h>
@@ -63,9 +65,31 @@ class OdometryCuVSLAM::Impl
 {
 public:
 #ifdef RTABMAP_CUVSLAM
+	struct GpuPlaneBuffer
+	{
+		uint8_t * ptr = nullptr;
+		size_t capacityBytes = 0;
+	};
+
+	struct GpuUploadWorkspace
+	{
+		GpuPlaneBuffer leftGpu;
+		GpuPlaneBuffer rightGpu;
+		cv::Mat leftRgbStaging;
+		cv::Mat rightRgbStaging;
+		cudaStream_t stream = nullptr;
+		bool highPriority = Parameters::defaultOdomCuVSLAMHighPriorityStreams();
+	};
+
 	std::unique_ptr<cuvslam::Odometry> odometry;
 	cuvslam::Rig rig;
+	std::vector<StereoCameraModel> cachedStereoModels;
+	bool cachedRawImages = false;
 	Transform previousPose = Transform::getIdentity();
+	cv::Mat lastValidCovariance;
+	cuvslam::Odometry::State trackerState;
+	cuvslam::Odometry::ImageSet imageSet;
+	GpuUploadWorkspace upload;
 	int multicamMode = 0;
 	int consecutiveTrackingFailures = 0;
 	int64_t lastTimestampNs = std::numeric_limits<int64_t>::min();
@@ -89,9 +113,6 @@ public:
 #ifdef RTABMAP_CUVSLAM
 
 namespace {
-
-using Matrix6d = Eigen::Matrix<double, 6, 6>;
-using Vector6d = Eigen::Matrix<double, 6, 1>;
 
 constexpr int kSupportedCuVSLAMMajorVersion = 17;
 constexpr int kMaxConsecutiveTrackingFailures = 10;
@@ -133,17 +154,12 @@ void useHighPriorityStreams()
 	std::call_once(registered, [] { cuvslam::RegisterCudaStreamProvider(&provider); });
 }
 
-cv::Mat highCovariance()
-{
-	return cv::Mat::eye(6, 6, CV_64FC1) * 9999.0;
-}
-
 void setFailureInfo(OdometryInfo * info, UTimer & timer)
 {
 	if(info)
 	{
 		info->type = Odometry::kTypeF2F;
-		info->reg.covariance = highCovariance();
+		info->reg.covariance = cuvslamHighCovariance();
 		info->timeEstimation = timer.ticks();
 	}
 }
@@ -446,8 +462,69 @@ bool rigsMatch(const cuvslam::Rig & first, const cuvslam::Rig & second)
 	return true;
 }
 
+bool matsIdentical(const cv::Mat & first, const cv::Mat & second)
+{
+	if(first.rows != second.rows || first.cols != second.cols || first.type() != second.type())
+	{
+		return false;
+	}
+	if(first.empty())
+	{
+		return true;
+	}
+	if(first.isContinuous() && second.isContinuous())
+	{
+		return std::memcmp(first.data, second.data, first.total() * first.elemSize()) == 0;
+	}
+	for(int r = 0; r < first.rows; ++r)
+	{
+		if(std::memcmp(first.ptr(r), second.ptr(r), static_cast<size_t>(first.cols) * first.elemSize()) != 0)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool transformsIdentical(const Transform & first, const Transform & second)
+{
+	if(first.isNull() != second.isNull())
+	{
+		return false;
+	}
+	return first.isNull() || std::memcmp(first.data(), second.data(), 12 * sizeof(float)) == 0;
+}
+
+bool cameraModelsIdentical(const CameraModel & first, const CameraModel & second)
+{
+	return first.imageSize() == second.imageSize() &&
+	       matsIdentical(first.K_raw(), second.K_raw()) &&
+	       matsIdentical(first.D_raw(), second.D_raw()) &&
+	       matsIdentical(first.R(), second.R()) &&
+	       matsIdentical(first.P(), second.P());
+}
+
+bool stereoModelsIdentical(const std::vector<StereoCameraModel> & first, bool firstRawImages,
+                           const std::vector<StereoCameraModel> & second, bool secondRawImages)
+{
+	if(firstRawImages != secondRawImages || first.size() != second.size())
+	{
+		return false;
+	}
+	for(size_t i = 0; i < first.size(); ++i)
+	{
+		if(!transformsIdentical(first[i].localTransform(), second[i].localTransform()) ||
+		   !cameraModelsIdentical(first[i].left(), second[i].left()) ||
+		   !cameraModelsIdentical(first[i].right(), second[i].right()))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 bool createTracker(const SensorData & data, int multicamMode, const cuvslam::ImuCalibration * imu, bool rawImages,
-                   cuvslam::Rig * rig, std::unique_ptr<cuvslam::Odometry> * odometry)
+                   bool exportObservations, cuvslam::Rig * rig, std::unique_ptr<cuvslam::Odometry> * odometry)
 {
 	cuvslam::Rig candidateRig;
 	if(!createRig(data, imu, rawImages, &candidateRig))
@@ -474,9 +551,7 @@ bool createTracker(const SensorData & data, int multicamMode, const cuvslam::Imu
 	// Synchronous bundle adjustment: the pose returned by Track() is the
 	// refined one rather than one that can run ahead of the SBA thread.
 	configuration.async_sba = false;
-	// Observation export feeds the per-frame quality (tracked feature count)
-	// reported through OdometryInfo.
-	configuration.enable_observations_export = true;
+	configuration.enable_observations_export = exportObservations;
 	configuration.enable_landmarks_export = false;
 	configuration.enable_final_landmarks_export = false;
 	// cuVSLAM observations do not include descriptors. Let the RTAB-Map backend
@@ -526,61 +601,109 @@ bool timestampToNanoseconds(double stamp, int64_t * timestampNs)
 	return true;
 }
 
-bool addImage(const cv::Mat & stitchedImage, const cv::Rect & region, uint32_t cameraIndex, int64_t timestampNs,
-              std::vector<cv::Mat> * buffers, cuvslam::Odometry::ImageSet * images)
+bool ensureUploadStream(bool highPriority, cudaStream_t * stream)
 {
-	if(region.x < 0 || region.y < 0 || region.width <= 0 || region.height <= 0 ||
-	   region.x + region.width > stitchedImage.cols || region.y + region.height > stitchedImage.rows)
+	if(*stream)
 	{
-		UERROR(
-		    "Camera %u image region (%d,%d %dx%d) is outside the stitched image "
-		    "(%dx%d)",
-		    cameraIndex, region.x, region.y, region.width, region.height, stitchedImage.cols, stitchedImage.rows);
-		return false;
+		return true;
 	}
-
-	const cv::Mat imageRegion = stitchedImage(region);
-	cuvslam::ImageData::Encoding encoding;
-	cv::Mat buffer;
-	if(imageRegion.channels() == 1)
+	cudaError_t error = cudaSuccess;
+	if(highPriority)
 	{
-		buffer = imageRegion.clone();
-		encoding = cuvslam::ImageData::Encoding::MONO;
-	}
-	else if(imageRegion.channels() == 3)
-	{
-		cv::cvtColor(imageRegion, buffer, cv::COLOR_BGR2RGB);
-		encoding = cuvslam::ImageData::Encoding::RGB;
+		int least = 0;
+		int greatest = 0;
+		error = cudaDeviceGetStreamPriorityRange(&least, &greatest);
+		if(error == cudaSuccess)
+		{
+			error = cudaStreamCreateWithPriority(stream, cudaStreamNonBlocking, greatest);
+		}
 	}
 	else
 	{
-		UERROR("Camera %u has unsupported image channel count %d", cameraIndex, imageRegion.channels());
-		return false;
+		error = cudaStreamCreateWithFlags(stream, cudaStreamNonBlocking);
 	}
-
-	if(buffer.step > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+	if(error != cudaSuccess)
 	{
-		UERROR("Camera %u image pitch is too large for cuVSLAM", cameraIndex);
+		UERROR("Failed to create CUDA upload stream for cuVSLAM: %s", cudaGetErrorString(error));
+		*stream = nullptr;
 		return false;
 	}
-
-	buffers->push_back(std::move(buffer));
-	const cv::Mat & storedImage = buffers->back();
-	cuvslam::Image image{};
-	image.pixels = storedImage.data;
-	image.width = storedImage.cols;
-	image.height = storedImage.rows;
-	image.pitch = static_cast<int32_t>(storedImage.step);
-	image.encoding = encoding;
-	image.data_type = cuvslam::ImageData::DataType::UINT8;
-	image.is_gpu_mem = false;
-	image.timestamp_ns = timestampNs;
-	image.camera_index = cameraIndex;
-	images->push_back(image);
 	return true;
 }
 
-bool prepareImages(const SensorData & data, int64_t timestampNs, std::vector<cv::Mat> * buffers,
+// Uploads the full stitched stereo plane into a cudaMalloc device buffer in one
+// transfer so each camera points at its column offset with pitch = rowBytes.
+// Avoids per-camera CPU cv::Mat::clone() allocations and avoids cudaMallocManaged,
+// which triggers SIGBUS on Tegra (concurrentManagedAccess=0) when concurrent
+// CUDA streams are active in the same process.
+bool uploadStitchedPlane(const cv::Mat & stitchedImage, cv::Mat * rgbStaging,
+                         uint8_t ** devicePtr, size_t * deviceCapacity, cudaStream_t stream,
+                         cuvslam::ImageData::Encoding * encoding, int32_t * devicePitch)
+{
+	const cv::Mat * source = &stitchedImage;
+	if(stitchedImage.channels() == 1)
+	{
+		*encoding = cuvslam::ImageData::Encoding::MONO;
+	}
+	else if(stitchedImage.channels() == 3)
+	{
+		cv::cvtColor(stitchedImage, *rgbStaging, cv::COLOR_BGR2RGB);
+		source = rgbStaging;
+		*encoding = cuvslam::ImageData::Encoding::RGB;
+	}
+	else
+	{
+		UERROR("Unsupported image channel count %d for cuVSLAM", stitchedImage.channels());
+		return false;
+	}
+
+	const size_t rowBytes = static_cast<size_t>(source->cols) * source->elemSize();
+	if(rowBytes > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+	{
+		UERROR("Stitched image pitch (%zu bytes) exceeds cuVSLAM int32 limit", rowBytes);
+		return false;
+	}
+	const size_t totalBytes = rowBytes * static_cast<size_t>(source->rows);
+	if(*deviceCapacity < totalBytes)
+	{
+		if(*devicePtr)
+		{
+			cudaFree(*devicePtr);
+			*devicePtr = nullptr;
+			*deviceCapacity = 0;
+		}
+		const cudaError_t allocError = cudaMalloc(reinterpret_cast<void **>(devicePtr), totalBytes);
+		if(allocError != cudaSuccess)
+		{
+			UERROR("Failed to allocate %zu bytes of CUDA image memory for cuVSLAM: %s",
+			       totalBytes, cudaGetErrorString(allocError));
+			return false;
+		}
+		*deviceCapacity = totalBytes;
+	}
+
+	cudaError_t copyError = cudaSuccess;
+	if(source->isContinuous())
+	{
+		copyError = cudaMemcpyAsync(*devicePtr, source->data, totalBytes, cudaMemcpyHostToDevice, stream);
+	}
+	else
+	{
+		copyError = cudaMemcpy2DAsync(*devicePtr, rowBytes, source->data, source->step, rowBytes,
+		                              static_cast<size_t>(source->rows), cudaMemcpyHostToDevice, stream);
+	}
+	if(copyError != cudaSuccess)
+	{
+		UERROR("Failed to upload image plane to GPU for cuVSLAM: %s", cudaGetErrorString(copyError));
+		return false;
+	}
+
+	*devicePitch = static_cast<int32_t>(rowBytes);
+	return true;
+}
+
+template <typename Workspace>
+bool prepareImages(const SensorData & data, int64_t timestampNs, Workspace * workspace,
                    cuvslam::Odometry::ImageSet * images)
 {
 	const cv::Mat & leftImage = data.imageRaw();
@@ -607,13 +730,8 @@ bool prepareImages(const SensorData & data, int64_t timestampNs, std::vector<cv:
 	}
 
 	const std::vector<StereoCameraModel> & models = data.stereoCameraModels();
-	buffers->clear();
-	images->clear();
-	buffers->reserve(models.size() * 2);
-	images->reserve(models.size() * 2);
-
-	int leftOffset = 0;
-	int rightOffset = 0;
+	int leftTotalWidth = 0;
+	int rightTotalWidth = 0;
 	for(size_t i = 0; i < models.size(); ++i)
 	{
 		const CameraModel & leftModel = models[i].left();
@@ -623,161 +741,94 @@ bool prepareImages(const SensorData & data, int64_t timestampNs, std::vector<cv:
 			UERROR("Stereo camera model %zu image heights do not match the input", i);
 			return false;
 		}
-		if(!addImage(leftImage, cv::Rect(leftOffset, 0, leftModel.imageWidth(), leftModel.imageHeight()),
-		             static_cast<uint32_t>(i * 2), timestampNs, buffers, images))
+		if(leftModel.imageWidth() <= 0 || leftModel.imageHeight() <= 0 ||
+		   leftTotalWidth + leftModel.imageWidth() > leftImage.cols)
 		{
+			UERROR("Camera %u image region (%d,0 %dx%d) is outside the stitched image (%dx%d)",
+			       static_cast<unsigned int>(i * 2), leftTotalWidth, leftModel.imageWidth(), leftModel.imageHeight(),
+			       leftImage.cols, leftImage.rows);
 			return false;
 		}
-		if(!addImage(rightImage, cv::Rect(rightOffset, 0, rightModel.imageWidth(), rightModel.imageHeight()),
-		             static_cast<uint32_t>(i * 2 + 1), timestampNs, buffers, images))
+		if(rightModel.imageWidth() <= 0 || rightModel.imageHeight() <= 0 ||
+		   rightTotalWidth + rightModel.imageWidth() > rightImage.cols)
 		{
+			UERROR("Camera %u image region (%d,0 %dx%d) is outside the stitched image (%dx%d)",
+			       static_cast<unsigned int>(i * 2 + 1), rightTotalWidth, rightModel.imageWidth(),
+			       rightModel.imageHeight(), rightImage.cols, rightImage.rows);
 			return false;
 		}
-		leftOffset += leftModel.imageWidth();
-		rightOffset += rightModel.imageWidth();
+		leftTotalWidth += leftModel.imageWidth();
+		rightTotalWidth += rightModel.imageWidth();
 	}
-	if(leftOffset != leftImage.cols || rightOffset != rightImage.cols)
+	if(leftTotalWidth != leftImage.cols || rightTotalWidth != rightImage.cols)
 	{
 		UERROR(
 		    "Stereo camera model widths (%d left, %d right) do not match the "
 		    "stitched images (%d left, %d right)",
-		    leftOffset, rightOffset, leftImage.cols, rightImage.cols);
+		    leftTotalWidth, rightTotalWidth, leftImage.cols, rightImage.cols);
 		return false;
 	}
+
+	if(!ensureUploadStream(workspace->highPriority, &workspace->stream))
+	{
+		return false;
+	}
+
+	cuvslam::ImageData::Encoding leftEncoding{};
+	cuvslam::ImageData::Encoding rightEncoding{};
+	int32_t leftPitch = 0;
+	int32_t rightPitch = 0;
+	if(!uploadStitchedPlane(leftImage, &workspace->leftRgbStaging, &workspace->leftGpu.ptr,
+	                        &workspace->leftGpu.capacityBytes, workspace->stream, &leftEncoding, &leftPitch) ||
+	   !uploadStitchedPlane(rightImage, &workspace->rightRgbStaging, &workspace->rightGpu.ptr,
+	                        &workspace->rightGpu.capacityBytes, workspace->stream, &rightEncoding, &rightPitch))
+	{
+		return false;
+	}
+
+	const cudaError_t syncError = cudaStreamSynchronize(workspace->stream);
+	if(syncError != cudaSuccess)
+	{
+		UERROR("Failed to synchronize CUDA upload stream for cuVSLAM: %s", cudaGetErrorString(syncError));
+		return false;
+	}
+
+	images->resize(models.size() * 2);
+	const size_t leftPixelBytes = static_cast<size_t>(leftImage.channels());
+	const size_t rightPixelBytes = static_cast<size_t>(rightImage.channels());
+	int leftOffset = 0;
+	int rightOffset = 0;
+	for(size_t i = 0; i < models.size(); ++i)
+	{
+		const CameraModel & leftModel = models[i].left();
+		const CameraModel & rightModel = models[i].right();
+
+		cuvslam::Image & leftOut = (*images)[i * 2];
+		leftOut.pixels = workspace->leftGpu.ptr + static_cast<size_t>(leftOffset) * leftPixelBytes;
+		leftOut.width = leftModel.imageWidth();
+		leftOut.height = leftModel.imageHeight();
+		leftOut.pitch = leftPitch;
+		leftOut.encoding = leftEncoding;
+		leftOut.data_type = cuvslam::ImageData::DataType::UINT8;
+		leftOut.is_gpu_mem = true;
+		leftOut.timestamp_ns = timestampNs;
+		leftOut.camera_index = static_cast<uint32_t>(i * 2);
+
+		cuvslam::Image & rightOut = (*images)[i * 2 + 1];
+		rightOut.pixels = workspace->rightGpu.ptr + static_cast<size_t>(rightOffset) * rightPixelBytes;
+		rightOut.width = rightModel.imageWidth();
+		rightOut.height = rightModel.imageHeight();
+		rightOut.pitch = rightPitch;
+		rightOut.encoding = rightEncoding;
+		rightOut.data_type = cuvslam::ImageData::DataType::UINT8;
+		rightOut.is_gpu_mem = true;
+		rightOut.timestamp_ns = timestampNs;
+		rightOut.camera_index = static_cast<uint32_t>(i * 2 + 1);
+
+		leftOffset += leftModel.imageWidth();
+		rightOffset += rightModel.imageWidth();
+	}
 	return true;
-}
-
-double normalizeAngle(double angle)
-{
-	return std::atan2(std::sin(angle), std::cos(angle));
-}
-
-Vector6d transformToVector(const Transform & transform)
-{
-	float x;
-	float y;
-	float z;
-	float roll;
-	float pitch;
-	float yaw;
-	transform.getTranslationAndEulerAngles(x, y, z, roll, pitch, yaw);
-	Vector6d vector;
-	vector << x, y, z, roll, pitch, yaw;
-	return vector;
-}
-
-Transform vectorToTransform(const Vector6d & vector)
-{
-	return Transform(static_cast<float>(vector[0]), static_cast<float>(vector[1]), static_cast<float>(vector[2]),
-	                 static_cast<float>(vector[3]), static_cast<float>(vector[4]), static_cast<float>(vector[5]));
-}
-
-Vector6d relativePoseVector(const Transform & previousPose, const Vector6d & currentPoseVector)
-{
-	return transformToVector(previousPose.inverse() * vectorToTransform(currentPoseVector));
-}
-
-cv::Mat relativeCovariance(const Transform & previousPose, const Transform & currentPose,
-                           const cuvslam::PoseCovariance & absoluteCovariance)
-{
-	Matrix6d covariance;
-	for(int row = 0; row < 6; ++row)
-	{
-		for(int column = 0; column < 6; ++column)
-		{
-			covariance(row, column) = absoluteCovariance[row * 6 + column];
-		}
-	}
-	if(!covariance.allFinite())
-	{
-		UWARN("cuVSLAM returned a non-finite covariance");
-		return highCovariance();
-	}
-	for(int i = 0; i < 6; ++i)
-	{
-		if(covariance(i, i) < 0.0)
-		{
-			UWARN("cuVSLAM returned a negative covariance diagonal");
-			return highCovariance();
-		}
-	}
-	covariance = 0.5 * (covariance + covariance.transpose());
-
-	Eigen::SelfAdjointEigenSolver<Matrix6d> absoluteSolver(covariance);
-	if(absoluteSolver.info() != Eigen::Success)
-	{
-		UWARN("Could not validate the cuVSLAM covariance");
-		return highCovariance();
-	}
-	const double absoluteTolerance = std::max(1e-12, 1e-6 * absoluteSolver.eigenvalues().cwiseAbs().maxCoeff());
-	if(absoluteSolver.eigenvalues().minCoeff() < -absoluteTolerance)
-	{
-		UWARN("cuVSLAM returned an indefinite covariance");
-		return highCovariance();
-	}
-	covariance = absoluteSolver.eigenvectors() * absoluteSolver.eigenvalues().cwiseMax(0.0).asDiagonal() *
-	             absoluteSolver.eigenvectors().transpose();
-
-	// cuVSLAM reports covariance for its absolute xyz/RPY pose. RTAB-Map
-	// consumes covariance for the incremental pose. Cross-covariance between
-	// frames is not exposed, so propagate the current covariance while treating
-	// the previous pose as fixed.
-	const Vector6d currentPoseVector = transformToVector(currentPose);
-	Matrix6d jacobian;
-	for(int column = 0; column < 6; ++column)
-	{
-		const double epsilon = column < 3 ? 1e-4 : 1e-5;
-		Vector6d plus = currentPoseVector;
-		Vector6d minus = currentPoseVector;
-		plus[column] += epsilon;
-		minus[column] -= epsilon;
-		const Vector6d relativePlus = relativePoseVector(previousPose, plus);
-		const Vector6d relativeMinus = relativePoseVector(previousPose, minus);
-		for(int row = 0; row < 6; ++row)
-		{
-			double difference = relativePlus[row] - relativeMinus[row];
-			if(row >= 3)
-			{
-				difference = normalizeAngle(difference);
-			}
-			jacobian(row, column) = difference / (2.0 * epsilon);
-		}
-	}
-
-	Matrix6d propagated = jacobian * covariance * jacobian.transpose();
-	propagated = 0.5 * (propagated + propagated.transpose());
-	if(!propagated.allFinite())
-	{
-		UWARN("Could not propagate the cuVSLAM covariance");
-		return highCovariance();
-	}
-
-	Eigen::SelfAdjointEigenSolver<Matrix6d> solver(propagated);
-	if(solver.info() != Eigen::Success)
-	{
-		UWARN(
-		    "Could not make the propagated cuVSLAM covariance positive "
-		    "semidefinite");
-		return highCovariance();
-	}
-	const double propagatedTolerance = std::max(1e-12, 1e-9 * solver.eigenvalues().cwiseAbs().maxCoeff());
-	if(solver.eigenvalues().minCoeff() < -propagatedTolerance)
-	{
-		UWARN("Propagated cuVSLAM covariance is indefinite");
-		return highCovariance();
-	}
-	const Eigen::Matrix<double, 6, 1> eigenvalues = solver.eigenvalues().cwiseMax(1e-9);
-	propagated = solver.eigenvectors() * eigenvalues.asDiagonal() * solver.eigenvectors().transpose();
-
-	cv::Mat output(6, 6, CV_64FC1);
-	for(int row = 0; row < 6; ++row)
-	{
-		for(int column = 0; column < 6; ++column)
-		{
-			output.at<double>(row, column) = propagated(row, column);
-		}
-	}
-	return output;
 }
 
 }  // namespace
@@ -801,14 +852,13 @@ OdometryCuVSLAM::OdometryCuVSLAM(const ParametersMap & parameters) : Odometry(pa
 	Parameters::parse(parameters, Parameters::kOdomCuVSLAMImuAccelRandomWalk(), impl_->imuAccelRandomWalk);
 	Parameters::parse(parameters, Parameters::kOdomCuVSLAMImuFrequency(), impl_->imuFrequency);
 	UINFO("%s=%s", Parameters::kOdomCuVSLAMImuFusion().c_str(), impl_->imuFusion ? "true" : "false");
-	bool highPriorityStreams = Parameters::defaultOdomCuVSLAMHighPriorityStreams();
-	Parameters::parse(parameters, Parameters::kOdomCuVSLAMHighPriorityStreams(), highPriorityStreams);
-	if(highPriorityStreams)
+	Parameters::parse(parameters, Parameters::kOdomCuVSLAMHighPriorityStreams(), impl_->upload.highPriority);
+	if(impl_->upload.highPriority)
 	{
 		// Before the first tracker exists: cuVSLAM takes its streams from the provider then.
 		useHighPriorityStreams();
 	}
-	UINFO("%s=%s", Parameters::kOdomCuVSLAMHighPriorityStreams().c_str(), highPriorityStreams ? "true" : "false");
+	UINFO("%s=%s", Parameters::kOdomCuVSLAMHighPriorityStreams().c_str(), impl_->upload.highPriority ? "true" : "false");
 #endif
 }
 
@@ -821,7 +871,28 @@ bool OdometryCuVSLAM::canProcessAsyncIMU() const
 #endif
 }
 
-OdometryCuVSLAM::~OdometryCuVSLAM() = default;
+OdometryCuVSLAM::~OdometryCuVSLAM()
+{
+	cleanupCuVSLAMResources();
+#ifdef RTABMAP_CUVSLAM
+	if(impl_->upload.stream)
+	{
+		cudaStreamSynchronize(impl_->upload.stream);
+		cudaStreamDestroy(impl_->upload.stream);
+		impl_->upload.stream = nullptr;
+	}
+	if(impl_->upload.leftGpu.ptr)
+	{
+		cudaFree(impl_->upload.leftGpu.ptr);
+		impl_->upload.leftGpu = Impl::GpuPlaneBuffer{};
+	}
+	if(impl_->upload.rightGpu.ptr)
+	{
+		cudaFree(impl_->upload.rightGpu.ptr);
+		impl_->upload.rightGpu = Impl::GpuPlaneBuffer{};
+	}
+#endif
+}
 
 void OdometryCuVSLAM::reset(const Transform & initialPose)
 {
@@ -840,7 +911,10 @@ void OdometryCuVSLAM::cleanupCuVSLAMResources()
 #ifdef RTABMAP_CUVSLAM
 	impl_->odometry.reset();
 	impl_->rig = cuvslam::Rig{};
+	impl_->cachedStereoModels.clear();
+	impl_->cachedRawImages = false;
 	impl_->previousPose = Transform::getIdentity();
+	impl_->lastValidCovariance.release();
 	impl_->consecutiveTrackingFailures = 0;
 	impl_->lastTimestampNs = std::numeric_limits<int64_t>::min();
 	impl_->trackingStarted = false;
@@ -932,23 +1006,32 @@ Transform OdometryCuVSLAM::computeTransform(SensorData & data, const Transform &
 	if(!impl_->odometry)
 	{
 		imu = wantImu ? &impl_->imuCalibration : nullptr;
-		if(!createTracker(data, impl_->multicamMode, imu, rawImages, &impl_->rig, &impl_->odometry))
+		if(!createTracker(data, impl_->multicamMode, imu, rawImages, this->isInfoDataFilled(), &impl_->rig,
+		                  &impl_->odometry))
 		{
 			setFailureInfo(info, timer);
 			return Transform();
 		}
+		impl_->cachedStereoModels = data.stereoCameraModels();
+		impl_->cachedRawImages = rawImages;
 	}
 	else
 	{
 		imu = impl_->rig.imus.empty() ? nullptr : &impl_->imuCalibration;
-		cuvslam::Rig currentRig;
-		if(!createRig(data, imu, rawImages, &currentRig) || !rigsMatch(impl_->rig, currentRig))
+		if(!stereoModelsIdentical(impl_->cachedStereoModels, impl_->cachedRawImages, data.stereoCameraModels(),
+		                          rawImages))
 		{
-			UERROR("Stereo camera calibration changed; restarting cuVSLAM");
-			impl_->continuityLost = impl_->continuityLost || impl_->trackingStarted;
-			cleanupCuVSLAMResources();
-			setFailureInfo(info, timer);
-			return Transform();
+			cuvslam::Rig currentRig;
+			if(!createRig(data, imu, rawImages, &currentRig) || !rigsMatch(impl_->rig, currentRig))
+			{
+				UERROR("Stereo camera calibration changed; restarting cuVSLAM");
+				impl_->continuityLost = impl_->continuityLost || impl_->trackingStarted;
+				cleanupCuVSLAMResources();
+				setFailureInfo(info, timer);
+				return Transform();
+			}
+			impl_->cachedStereoModels = data.stereoCameraModels();
+			impl_->cachedRawImages = rawImages;
 		}
 	}
 
@@ -968,9 +1051,7 @@ Transform OdometryCuVSLAM::computeTransform(SensorData & data, const Transform &
 		return Transform();
 	}
 
-	std::vector<cv::Mat> imageBuffers;
-	cuvslam::Odometry::ImageSet images;
-	if(!prepareImages(data, timestampNs, &imageBuffers, &images))
+	if(!prepareImages(data, timestampNs, &impl_->upload, &impl_->imageSet))
 	{
 		setFailureInfo(info, timer);
 		return Transform();
@@ -1000,7 +1081,7 @@ Transform OdometryCuVSLAM::computeTransform(SensorData & data, const Transform &
 	cuvslam::PoseEstimate estimate{};
 	try
 	{
-		estimate = impl_->odometry->Track(images);
+		estimate = impl_->odometry->Track(impl_->imageSet);
 	} catch(const std::exception & exception)
 	{
 		UERROR("cuVSLAM tracking failed: %s", exception.what());
@@ -1054,22 +1135,24 @@ Transform OdometryCuVSLAM::computeTransform(SensorData & data, const Transform &
 	const int failuresBridged = impl_->consecutiveTrackingFailures;
 	const bool bridgedGap = impl_->continuityLost;
 	uint32_t observationCount = 0;
+	if(this->isInfoDataFilled() && (info != nullptr || ULogger::level() <= ULogger::kInfo))
 	{
-		cuvslam::Odometry::State state;
-		impl_->odometry->GetState(state);
-		observationCount = static_cast<uint32_t>(state.observations.size());
+		impl_->odometry->GetState(impl_->trackerState);
+		observationCount = static_cast<uint32_t>(impl_->trackerState.observations.size());
 	}
 	const Transform transform = impl_->previousPose.inverse() * currentPose;
 	cv::Mat covariance;
 	if(impl_->continuityLost)
 	{
 		UWARN("cuVSLAM recovered after an unobserved interval; reporting an unconstrained bridge");
-		covariance = highCovariance();
+		covariance = cuvslamHighCovariance();
+		impl_->lastValidCovariance.release();
 		impl_->continuityLost = false;
 	}
 	else
 	{
-		covariance = relativeCovariance(impl_->previousPose, currentPose, poseWithCovariance.covariance_xyz_rpy);
+		covariance = cuvslamRelativeCovariance(impl_->previousPose, poseWithCovariance.covariance_xyz_rpy.data(),
+		                                       &impl_->lastValidCovariance);
 	}
 	impl_->previousPose = currentPose;
 	impl_->consecutiveTrackingFailures = 0;

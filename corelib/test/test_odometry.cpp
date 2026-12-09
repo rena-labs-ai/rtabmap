@@ -18,6 +18,8 @@
 #include <rtabmap/utilite/UConversion.h>
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+#include "odometry/CuVSLAMCovariance.h"
 #include <memory>
 #include <rtabmap/core/IMU.h>
 #include <rtabmap/utilite/UStl.h>
@@ -1081,3 +1083,334 @@ TEST(OdometryTest, OdometryThreadFeedsTheImuUpToTheEndOfATimedSweep)
 	// The first frame starts at the IMU orientation of its stamp
 	EXPECT_NEAR(poses[0].theta(), turning.yawRate*stamp, 0.01);
 }
+
+
+TEST(OdometryTest, CuVSLAMCovarianceRotatesFixedWorldAxesIntoPreviousBodyFrame)
+{
+	// World covariance with distinct X vs Y translation and fixed-axis X vs Y angular variances,
+	// plus a translation-rotation cross term.
+	float worldCov[36] = {};
+	worldCov[0 * 6 + 0] = 4.0e-6f;  // var(x_w)
+	worldCov[1 * 6 + 1] = 1.0e-6f;  // var(y_w)
+	worldCov[2 * 6 + 2] = 9.0e-6f;  // var(z_w)
+	worldCov[3 * 6 + 3] = 8.0e-6f;  // var(rx_w)
+	worldCov[4 * 6 + 4] = 2.0e-6f;  // var(ry_w)
+	worldCov[5 * 6 + 5] = 5.0e-6f;  // var(rz_w)
+	worldCov[0 * 6 + 4] = 1.0e-6f;  // cov(x_w, ry_w)
+	worldCov[4 * 6 + 0] = 1.0e-6f;
+
+	// Robot facing +Y in world (yaw = +90 deg): body +X = world +Y, body +Y = world -X.
+	const Transform prevPose(0.5f, -1.2f, 0.1f, 0.0f, 0.0f, static_cast<float>(M_PI / 2.0));
+	cv::Mat lastValid;
+	const cv::Mat rel = cuvslamRelativeCovariance(prevPose, worldCov, &lastValid);
+
+	ASSERT_EQ(rel.rows, 6);
+	ASSERT_EQ(rel.cols, 6);
+	ASSERT_EQ(rel.type(), CV_64FC1);
+	EXPECT_FALSE(lastValid.empty());
+
+	// Both translation AND fixed-axis angular X/Y variances must swap under 90-deg yaw.
+	EXPECT_NEAR(rel.at<double>(0, 0), 1.0e-6, 1e-11);
+	EXPECT_NEAR(rel.at<double>(1, 1), 4.0e-6, 1e-11);
+	EXPECT_NEAR(rel.at<double>(2, 2), 9.0e-6, 1e-11);
+	EXPECT_NEAR(rel.at<double>(3, 3), 2.0e-6, 1e-11);
+	EXPECT_NEAR(rel.at<double>(4, 4), 8.0e-6, 1e-11);
+	EXPECT_NEAR(rel.at<double>(5, 5), 5.0e-6, 1e-11);
+
+	// Cross term cov(x_w, ry_w) = +1e-6 maps to cov(-y_b, +rx_b) = -1e-6 -> rel(1, 3) = -1e-6.
+	EXPECT_NEAR(rel.at<double>(1, 3), -1.0e-6, 1e-11);
+	EXPECT_NEAR(rel.at<double>(3, 1), -1.0e-6, 1e-11);
+
+	for(int r = 0; r < 6; ++r)
+	{
+		for(int c = 0; c < 6; ++c)
+		{
+			EXPECT_NEAR(rel.at<double>(r, c), rel.at<double>(c, r), 1e-15);
+		}
+	}
+}
+
+TEST(OdometryTest, CuVSLAMCovarianceClampsUnconditionedZeroAndStationaryPrior)
+{
+	const Transform pose(100.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	cv::Mat lastValid;
+
+	// Frame 0 all-zero covariance uses the default conditioned initial variance.
+	float zeroCov[36] = {};
+	const cv::Mat initCov = cuvslamRelativeCovariance(pose, zeroCov, &lastValid);
+	EXPECT_NEAR(initCov.at<double>(0, 0), 1.0e-5, 1e-12);
+	EXPECT_NEAR(initCov.at<double>(5, 5), 1.0e-5, 1e-12);
+	EXPECT_TRUE(lastValid.empty());
+
+	// Record a conditioned SBA covariance.
+	float sbaCov[36] = {};
+	for(int i = 0; i < 6; ++i)
+	{
+		sbaCov[i * 6 + i] = 2.5e-6f;
+	}
+	const cv::Mat trackedCov = cuvslamRelativeCovariance(pose, sbaCov, &lastValid);
+	EXPECT_NEAR(trackedCov.at<double>(0, 0), 2.5e-6, 1e-12);
+	ASSERT_FALSE(lastValid.empty());
+
+	// Stationary skipped-SBA prior 100 m from origin: unit angular prior (1.0 rad^2)
+	// and lever-arm-inflated world translation variance (1 + 100^2 = 10001 m^2, PSD).
+	// Must reuse lastValid rather than emitting >= 0.1 rad^2 or >= 9999 reset covariance.
+	float stationaryPrior[36] = {};
+	stationaryPrior[0 * 6 + 0] = 1.0f;
+	stationaryPrior[1 * 6 + 1] = 10001.0f;
+	stationaryPrior[2 * 6 + 2] = 10001.0f;
+	stationaryPrior[3 * 6 + 3] = 0.9f;
+	stationaryPrior[4 * 6 + 4] = 0.9f;
+	stationaryPrior[5 * 6 + 5] = 1.0f;
+	const cv::Mat clamped = cuvslamRelativeCovariance(pose, stationaryPrior, &lastValid);
+	EXPECT_NEAR(clamped.at<double>(0, 0), 2.5e-6, 1e-12);
+	EXPECT_NEAR(clamped.at<double>(1, 1), 2.5e-6, 1e-12);
+	EXPECT_NEAR(clamped.at<double>(5, 5), 2.5e-6, 1e-12);
+}
+
+TEST(OdometryTest, CuVSLAMCovarianceRejectsInvalidAndIndefiniteMatrices)
+{
+	const Transform pose = Transform::getIdentity();
+	cv::Mat lastValid = cv::Mat::eye(6, 6, CV_64FC1) * 3.0e-6;
+
+	float nanCov[36] = {};
+	nanCov[0] = std::numeric_limits<float>::quiet_NaN();
+	EXPECT_DOUBLE_EQ(cuvslamRelativeCovariance(pose, nanCov, &lastValid).at<double>(0, 0), 9999.0);
+
+	float negDiagCov[36] = {};
+	for(int i = 0; i < 6; ++i)
+	{
+		negDiagCov[i * 6 + i] = 1.0e-5f;
+	}
+	negDiagCov[2 * 6 + 2] = -1.0e-5f;
+	EXPECT_DOUBLE_EQ(cuvslamRelativeCovariance(pose, negDiagCov, &lastValid).at<double>(0, 0), 9999.0);
+
+	float indefiniteCov[36] = {};
+	for(int i = 0; i < 6; ++i)
+	{
+		indefiniteCov[i * 6 + i] = 1.0e-4f;
+	}
+	indefiniteCov[0 * 6 + 1] = 5.0e-4f;
+	indefiniteCov[1 * 6 + 0] = 5.0e-4f;
+	EXPECT_DOUBLE_EQ(cuvslamRelativeCovariance(pose, indefiniteCov, &lastValid).at<double>(0, 0), 9999.0);
+
+	// Invalid inputs must not overwrite the previously cached valid covariance.
+	EXPECT_NEAR(lastValid.at<double>(0, 0), 3.0e-6, 1e-12);
+}
+
+#ifdef RTABMAP_CUVSLAM
+namespace {
+
+struct SyntheticLandmark
+{
+	Eigen::Vector3f pos;
+	uint8_t intensity;
+	int radius;
+};
+
+std::vector<SyntheticLandmark> makeSyntheticRoom()
+{
+	std::vector<SyntheticLandmark> pts;
+	pts.reserve(700);
+	uint32_t seed = 1337u;
+	auto nextRand = [&seed]() {
+		seed = seed * 1664525u + 1013904223u;
+		return static_cast<float>(seed & 0xFFFFu) / 65535.0f;
+	};
+	// Front wall/volume (x in [1.8, 4.5] m) and back wall/volume (x in [-4.5, -1.8] m).
+	for(int side : {1, -1})
+	{
+		for(int i = 0; i < 350; ++i)
+		{
+			const float depth = 1.8f + 2.7f * nextRand();
+			const float lateral = (nextRand() - 0.5f) * 3.6f;
+			const float height = (nextRand() - 0.5f) * 2.0f;
+			const uint8_t shade = static_cast<uint8_t>(40 + static_cast<int>(210.0f * nextRand()));
+			const int radius = 2 + static_cast<int>(3.0f * nextRand());
+			pts.push_back({Eigen::Vector3f(side * depth, lateral, height), shade, radius});
+		}
+	}
+	return pts;
+}
+
+StereoCameraModel makeRectifiedStereoModel(const std::string & name, int width, int height, double fx,
+                                           double baseline, const Transform & localTransform)
+{
+	const double cx = width * 0.5;
+	const double cy = height * 0.5;
+	cv::Mat K = (cv::Mat_<double>(3, 3) << fx, 0.0, cx, 0.0, fx, cy, 0.0, 0.0, 1.0);
+	cv::Mat D = cv::Mat::zeros(1, 5, CV_64FC1);
+	cv::Mat R = cv::Mat::eye(3, 3, CV_64FC1);
+	cv::Mat P_left = (cv::Mat_<double>(3, 4) << fx, 0.0, cx, 0.0, 0.0, fx, cy, 0.0, 0.0, 0.0, 1.0, 0.0);
+	cv::Mat P_right = (cv::Mat_<double>(3, 4) << fx, 0.0, cx, -fx * baseline, 0.0, fx, cy, 0.0, 0.0, 0.0, 1.0, 0.0);
+	CameraModel left(name + "_l", cv::Size(width, height), K, D, R, P_left, localTransform);
+	CameraModel right(name + "_r", cv::Size(width, height), K, D, R, P_right, localTransform);
+	return StereoCameraModel(name, left, right);
+}
+
+void renderCameraView(const std::vector<SyntheticLandmark> & landmarks, const Transform & worldFromCamera,
+                      int width, int height, double fx, int channels, cv::Mat * out)
+{
+	*out = cv::Mat(height, width, channels == 3 ? CV_8UC3 : CV_8UC1,
+	               channels == 3 ? cv::Scalar(24, 24, 24) : cv::Scalar(24));
+	const Transform cameraFromWorld = worldFromCamera.inverse();
+	const float cx = width * 0.5f;
+	const float cy = height * 0.5f;
+	for(const SyntheticLandmark & lm : landmarks)
+	{
+		const cv::Point3f p = util3d::transformPoint(cv::Point3f(lm.pos.x(), lm.pos.y(), lm.pos.z()), cameraFromWorld);
+		if(p.z <= 0.3f)
+		{
+			continue;
+		}
+		const int u = static_cast<int>(std::lround(fx * (p.x / p.z) + cx));
+		const int v = static_cast<int>(std::lround(fx * (p.y / p.z) + cy));
+		if(u >= 0 && u < width && v >= 0 && v < height)
+		{
+			const cv::Scalar color = channels == 3
+			    ? cv::Scalar(lm.intensity, static_cast<uint8_t>((lm.intensity * 3) % 255), 255 - lm.intensity)
+			    : cv::Scalar(lm.intensity);
+			cv::circle(*out, cv::Point(u, v), lm.radius, color, -1);
+		}
+	}
+}
+
+SensorData makeDualStereoFrame(const std::vector<SyntheticLandmark> & landmarks,
+                               const std::vector<StereoCameraModel> & models,
+                               const Transform & worldFromBase, int channels, bool stridedRoi,
+                               int id, double stamp)
+{
+	const int w = models[0].left().imageWidth();
+	const int h = models[0].left().imageHeight();
+	const int type = channels == 3 ? CV_8UC3 : CV_8UC1;
+	const int padCols = stridedRoi ? 37 : 0;
+	cv::Mat leftParent(h, w * 2 + padCols, type, cv::Scalar::all(0));
+	cv::Mat rightParent(h, w * 2 + padCols, type, cv::Scalar::all(0));
+	cv::Mat leftStitched = leftParent(cv::Rect(0, 0, w * 2, h));
+	cv::Mat rightStitched = rightParent(cv::Rect(0, 0, w * 2, h));
+
+	for(size_t i = 0; i < models.size(); ++i)
+	{
+		const double fx = models[i].left().fx();
+		const float baseline = static_cast<float>(models[i].baseline());
+		const Transform worldFromLeft = worldFromBase * models[i].localTransform();
+		const Transform leftFromRight(1, 0, 0, baseline, 0, 1, 0, 0, 0, 0, 1, 0);
+		const Transform worldFromRight = worldFromLeft * leftFromRight;
+		cv::Mat lImg, rImg;
+		renderCameraView(landmarks, worldFromLeft, w, h, fx, channels, &lImg);
+		renderCameraView(landmarks, worldFromRight, w, h, fx, channels, &rImg);
+		lImg.copyTo(leftStitched(cv::Rect(static_cast<int>(i) * w, 0, w, h)));
+		rImg.copyTo(rightStitched(cv::Rect(static_cast<int>(i) * w, 0, w, h)));
+	}
+	if(stridedRoi)
+	{
+		UASSERT(!leftStitched.isContinuous());
+		UASSERT(!rightStitched.isContinuous());
+	}
+	return SensorData(leftStitched, rightStitched, models, id, stamp);
+}
+
+}  // namespace
+
+TEST(OdometryTest, CuVSLAMTracksStitchedMultiCameraStereoAndBoundsCovariance)
+{
+	const std::vector<SyntheticLandmark> room = makeSyntheticRoom();
+	// Optical frames: front looks along +X_base (Z_opt = +X_base, X_opt = -Y_base, Y_opt = -Z_base),
+	// back looks along -X_base (Z_opt = -X_base, X_opt = +Y_base, Y_opt = -Z_base).
+	const Transform baseToFrontOpt(0, 0, 1, 0.20f, -1, 0, 0, 0.0f, 0, -1, 0, 0.10f);
+	const Transform baseToBackOpt(0, 0, -1, -0.20f, 1, 0, 0, 0.0f, 0, -1, 0, 0.10f);
+	std::vector<StereoCameraModel> models = {
+	    makeRectifiedStereoModel("front", 320, 200, 180.0, 0.08, baseToFrontOpt),
+	    makeRectifiedStereoModel("back", 320, 200, 180.0, 0.08, baseToBackOpt),
+	};
+
+	ParametersMap params;
+	params.insert(ParametersPair(Parameters::kOdomStrategy(), "13"));
+	params.insert(ParametersPair(Parameters::kRtabmapImagesAlreadyRectified(), "true"));
+	params.insert(ParametersPair(Parameters::kOdomCuVSLAMMulticamMode(), "2"));
+	params.insert(ParametersPair(Parameters::kOdomFillInfoData(), "true"));
+
+	std::unique_ptr<Odometry> odom(Odometry::create(params));
+	ASSERT_NE(odom, nullptr);
+	EXPECT_EQ(odom->getType(), Odometry::kTypeCuVSLAM);
+
+	// Probe frame 0; skip cleanly if built with cuVSLAM headers on a runner without a GPU.
+	{
+		SensorData f0 = makeDualStereoFrame(room, models, Transform::getIdentity(), 1, false, 1, 1.0);
+		OdometryInfo info0;
+		const Transform p0 = odom->process(f0, &info0);
+		if(p0.isNull())
+		{
+			GTEST_SKIP() << "cuVSLAM runtime GPU unavailable in this environment";
+		}
+		EXPECT_GT(info0.reg.inliers, 0);
+		EXPECT_LT(info0.reg.covariance.at<double>(5, 5), 0.01);
+	}
+
+	// Exercise stationary frames, forward translation, strided ROI submatrices, and stationary pause.
+	float xPos = 0.0f;
+	for(int k = 1; k <= 20; ++k)
+	{
+		if(k >= 4 && k <= 16)
+		{
+			xPos += 0.025f;  // 0.325 m total forward motion
+		}
+		const bool useStridedRoi = (k % 3 == 0);
+		SensorData frame = makeDualStereoFrame(room, models, Transform(xPos, 0.0f, 0.0f, 0, 0, 0),
+		                                       1, useStridedRoi, k + 1, 1.0 + k * 0.033);
+		OdometryInfo info;
+		const Transform pose = odom->process(frame, &info);
+		ASSERT_FALSE(pose.isNull()) << "frame " << k;
+		EXPECT_GT(info.reg.inliers, 0);
+		for(int i = 0; i < 6; ++i)
+		{
+			EXPECT_GT(info.reg.covariance.at<double>(i, i), 0.0);
+			EXPECT_LT(info.reg.covariance.at<double>(i, i), 0.05) << "frame " << k << " axis " << i;
+		}
+	}
+	EXPECT_NEAR(odom->getPose().x(), xPos, 0.05f);
+
+	// Non-increasing timestamp must be rejected with 9999 failure covariance.
+	{
+		SensorData stale = makeDualStereoFrame(room, models, Transform(xPos, 0.0f, 0.0f, 0, 0, 0),
+		                                       1, false, 99, 1.0 + 20 * 0.033);
+		OdometryInfo staleInfo;
+		EXPECT_TRUE(odom->process(stale, &staleInfo).isNull());
+		EXPECT_DOUBLE_EQ(staleInfo.reg.covariance.at<double>(0, 0), 9999.0);
+	}
+
+	// Calibration change mid-run must trigger restart and report 9999 unconstrained bridge on recovery.
+	std::vector<StereoCameraModel> changedModels = {
+	    makeRectifiedStereoModel("front", 320, 200, 195.0, 0.08, baseToFrontOpt),
+	    makeRectifiedStereoModel("back", 320, 200, 195.0, 0.08, baseToBackOpt),
+	};
+	{
+		SensorData changedFrame = makeDualStereoFrame(room, changedModels, Transform(xPos, 0.0f, 0.0f, 0, 0, 0),
+		                                              1, false, 100, 2.0);
+		OdometryInfo changedInfo;
+		EXPECT_TRUE(odom->process(changedFrame, &changedInfo).isNull());
+		EXPECT_DOUBLE_EQ(changedInfo.reg.covariance.at<double>(0, 0), 9999.0);
+
+		SensorData recoveredFrame = makeDualStereoFrame(room, changedModels, Transform(xPos, 0.0f, 0.0f, 0, 0, 0),
+		                                                1, false, 101, 2.033);
+		OdometryInfo recoveredInfo;
+		EXPECT_FALSE(odom->process(recoveredFrame, &recoveredInfo).isNull());
+		EXPECT_DOUBLE_EQ(recoveredInfo.reg.covariance.at<double>(0, 0), 9999.0);
+	}
+
+	// Color (3-channel BGR) input + Odom/FillInfoData=false gating.
+	params[Parameters::kOdomFillInfoData()] = "false";
+	std::unique_ptr<Odometry> colorOdom(Odometry::create(params));
+	ASSERT_NE(colorOdom, nullptr);
+	for(int k = 0; k < 8; ++k)
+	{
+		SensorData colorFrame = makeDualStereoFrame(room, models, Transform(k * 0.02f, 0.0f, 0.0f, 0, 0, 0),
+		                                            3, k % 2 == 1, k + 1, 10.0 + k * 0.033);
+		OdometryInfo info;
+		const Transform pose = colorOdom->process(colorFrame, &info);
+		ASSERT_FALSE(pose.isNull()) << "color frame " << k;
+		EXPECT_EQ(info.reg.inliers, 0);
+	}
+	EXPECT_NEAR(colorOdom->getPose().x(), 7 * 0.02f, 0.04f);
+}
+#endif  // RTABMAP_CUVSLAM

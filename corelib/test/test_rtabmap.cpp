@@ -6201,24 +6201,24 @@ namespace {
 
 SensorData makeTexturedRgbdFrame(int seed, float obstacleDepthMeters)
 {
-	// >= 160x160 so core OpenCV ORB (31 px border margin, no opencv_contrib needed) detects features.
-	cv::Mat rgb(160, 160, CV_8UC1, cv::Scalar(20));
-	for(int r = 2; r < 13; ++r)
+	// 200x200 checkerboard + circles matches test_features2d so both core ORB and ORB_OCTREE pyramids find stable corners.
+	cv::Mat rgb(200, 200, CV_8UC1);
+	for(int y = 0; y < rgb.rows; ++y)
 	{
-		for(int c = 2; c < 13; ++c)
+		for(int x = 0; x < rgb.cols; ++x)
 		{
-			const int x = c * 11 + ((seed + r) % 3) - 1;
-			const int y = r * 11 + ((seed + c) % 3) - 1;
-			cv::rectangle(rgb, cv::Rect(x, y, 5, 5), cv::Scalar(230 - ((r * 13 + c * 7 + seed * 19) % 120)), cv::FILLED);
+			rgb.at<uchar>(y, x) = uchar(((((x + seed * 3) / 20) + ((y + seed * 5) / 20)) % 2) ? 240 : 15);
 		}
 	}
-	// Uniform vertical wall in front of the camera so LocalGridMaker classifies it as obstacle cells.
-	cv::Mat depth(160, 160, CV_32FC1, cv::Scalar(obstacleDepthMeters));
-	// Optical frame -> base frame (x forward, y left, z up) so z_cam maps to +x_base and -y_cam maps to +z_base.
+	for(int i = 0; i < 8; ++i)
+	{
+		cv::circle(rgb, cv::Point(25 + i * 22, 35 + ((i + seed) % 4) * 35), 6, cv::Scalar(160), -1);
+	}
+	cv::Mat depth(200, 200, CV_32FC1, cv::Scalar(obstacleDepthMeters));
 	const Transform opticalRotation(0, 0, 1, 0,
 	                                -1, 0, 0, 0,
 	                                0, -1, 0, 0.5f);
-	const CameraModel model(120.0, 120.0, 80.0, 80.0, opticalRotation, 0.0, rgb.size());
+	const CameraModel model(150.0, 150.0, 100.0, 100.0, opticalRotation, 0.0, rgb.size());
 	return SensorData(rgb, depth, model, 0, double(seed));
 }
 
