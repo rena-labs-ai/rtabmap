@@ -29,6 +29,7 @@
 #include <sstream>
 #include <string>
 #include "TestUtils.h"
+#include <opencv2/imgproc.hpp>
 #include <vector>
 
 using namespace rtabmap;
@@ -6192,5 +6193,138 @@ TEST(RtabmapTest, InitChainsMissingNodesWhenSessionFlushEnabled)
 				<< "stale 2D map should still be ignored when nodes were chained";
 		rtabmap.close(false);
 	}
+	UFile::erase(dbPath.c_str());
+}
+
+
+namespace {
+
+SensorData makeTexturedRgbdFrame(int seed, float obstacleDepthMeters)
+{
+	// >= 160x160 so core OpenCV ORB (31 px border margin, no opencv_contrib needed) detects features.
+	cv::Mat rgb(160, 160, CV_8UC1, cv::Scalar(20));
+	for(int r = 2; r < 13; ++r)
+	{
+		for(int c = 2; c < 13; ++c)
+		{
+			const int x = c * 11 + ((seed + r) % 3) - 1;
+			const int y = r * 11 + ((seed + c) % 3) - 1;
+			cv::rectangle(rgb, cv::Rect(x, y, 5, 5), cv::Scalar(230 - ((r * 13 + c * 7 + seed * 19) % 120)), cv::FILLED);
+		}
+	}
+	// Uniform vertical wall in front of the camera so LocalGridMaker classifies it as obstacle cells.
+	cv::Mat depth(160, 160, CV_32FC1, cv::Scalar(obstacleDepthMeters));
+	// Optical frame -> base frame (x forward, y left, z up) so z_cam maps to +x_base and -y_cam maps to +z_base.
+	const Transform opticalRotation(0, 0, 1, 0,
+	                                -1, 0, 0, 0,
+	                                0, -1, 0, 0.5f);
+	const CameraModel model(120.0, 120.0, 80.0, 80.0, opticalRotation, 0.0, rgb.size());
+	return SensorData(rgb, depth, model, 0, double(seed));
+}
+
+} // namespace
+
+TEST(RtabmapTest, StationaryUpdatesSkipFeaturesAfterFirstStopWhileUpdatingLocalGrid)
+{
+	ParametersMap params = defaultRtabmapParams();
+	params[Parameters::kKpDetectorStrategy()] = uNumber2Str(Feature2D::kFeatureOrb);
+	params[Parameters::kKpMaxFeatures()] = "80";
+	params[Parameters::kMemSTMSize()] = "2";
+	params[Parameters::kRGBDLinearUpdate()] = "0.20";
+	params[Parameters::kRGBDAngularUpdate()] = "0.20";
+	params[Parameters::kRGBDCreateOccupancyGrid()] = "true";
+	params[Parameters::kGridSensor()] = "1";
+	params[Parameters::kGrid3D()] = "false";
+	params[Parameters::kGridNormalsSegmentation()] = "false";
+	params[Parameters::kGridDepthDecimation()] = "1";
+	params[Parameters::kGridMaxGroundHeight()] = "0.05";
+	params[Parameters::kGridMaxObstacleHeight()] = "2.0";
+	params[Parameters::kGridRangeMax()] = "4.0";
+	params[Parameters::kGridCellSize()] = "0.05";
+
+	Rtabmap rtabmap;
+	rtabmap.init(params);
+	const cv::Mat cov = cv::Mat::eye(6, 6, CV_64FC1) * 0.001;
+
+	// Move across 3 keyframes so WM is populated (STMSize=2 -> 1 node in WM, 2 in STM).
+	for(int i = 0; i < 3; ++i)
+	{
+		ASSERT_TRUE(rtabmap.process(makeTexturedRgbdFrame(i + 1, 1.5f), Transform(float(i) * 0.5f, 0, 0, 0, 0, 0), cov));
+		EXPECT_GT(rtabmap.getStatistics().getLastSignatureData().getWords().size(), 0u) << "moving frame " << i;
+	}
+	ASSERT_GT(rtabmap.getMemory()->getWorkingMemSize(true), 0u);
+	const size_t committedBeforeStop = rtabmap.getLocalOptimizedPoses().size();
+
+	// 1st stationary frame at x=1.02 (dx=0.02 < 0.20): must still extract features once to check loop closure/rehearsal, then discard.
+	ASSERT_TRUE(rtabmap.process(makeTexturedRgbdFrame(10, 1.5f), Transform(1.02f, 0, 0, 0, 0, 0), cov));
+	EXPECT_GT(rtabmap.getStatistics().getLastSignatureData().getWords().size(), 0u)
+			<< "first stationary frame at a stop must still run feature extraction";
+	EXPECT_FALSE(rtabmap.getStatistics().getLastSignatureData().sensorData().gridObstacleCellsRaw().empty());
+	EXPECT_EQ(committedBeforeStop, rtabmap.getLocalOptimizedPoses().size());
+
+	// 2nd stationary frame: skips visual feature extraction, keeps committed graph unchanged, still builds local grid.
+	ASSERT_TRUE(rtabmap.process(makeTexturedRgbdFrame(11, 1.5f), Transform(1.02f, 0, 0, 0, 0, 0), cov));
+	EXPECT_TRUE(rtabmap.getStatistics().getLastSignatureData().getWords().empty())
+			<< "repeated stationary frame should skip visual feature extraction";
+	const cv::Mat obsAt15 = rtabmap.getStatistics().getLastSignatureData().sensorData().gridObstacleCellsRaw();
+	ASSERT_FALSE(obsAt15.empty());
+	EXPECT_NEAR(obsAt15.at<cv::Vec2f>(0, 0)[0], 1.5f, 0.15f);
+	EXPECT_EQ(committedBeforeStop, rtabmap.getLocalOptimizedPoses().size());
+
+	// 3rd stationary frame with obstacle moved to 2.2 m: local occupancy grid must reflect the new depth even while features are skipped.
+	ASSERT_TRUE(rtabmap.process(makeTexturedRgbdFrame(12, 2.2f), Transform(1.03f, 0, 0, 0, 0, 0), cov));
+	EXPECT_TRUE(rtabmap.getStatistics().getLastSignatureData().getWords().empty());
+	const cv::Mat obsAt22 = rtabmap.getStatistics().getLastSignatureData().sensorData().gridObstacleCellsRaw();
+	ASSERT_FALSE(obsAt22.empty());
+	EXPECT_NEAR(obsAt22.at<cv::Vec2f>(0, 0)[0], 2.2f, 0.15f);
+	EXPECT_EQ(committedBeforeStop, rtabmap.getLocalOptimizedPoses().size());
+
+	// Resume motion beyond RGBD/LinearUpdate (x=1.50): must immediately extract features and commit a new node.
+	ASSERT_TRUE(rtabmap.process(makeTexturedRgbdFrame(13, 2.2f), Transform(1.50f, 0, 0, 0, 0, 0), cov));
+	EXPECT_GT(rtabmap.getStatistics().getLastSignatureData().getWords().size(), 0u)
+			<< "first moving frame after a stop must extract visual features";
+	EXPECT_EQ(committedBeforeStop + 1, rtabmap.getLocalOptimizedPoses().size());
+
+	rtabmap.close(false);
+}
+
+TEST(RtabmapTest, UnlocalizedStationaryUpdatesKeepExtractingFeatures)
+{
+	const std::string dbPath = uniqueDbPath();
+	const cv::Mat cov = cv::Mat::eye(6, 6, CV_64FC1) * 0.001;
+	{
+		ParametersMap mapParams = defaultRtabmapParams();
+		mapParams[Parameters::kKpDetectorStrategy()] = uNumber2Str(Feature2D::kFeatureOrb);
+		mapParams[Parameters::kKpMaxFeatures()] = "80";
+		mapParams[Parameters::kMemSTMSize()] = "1";
+		Rtabmap mapper;
+		mapper.init(mapParams, dbPath);
+		for(int i = 0; i < 3; ++i)
+		{
+			ASSERT_TRUE(mapper.process(makeTexturedRgbdFrame(i + 1, 1.5f), Transform(float(i) * 1.0f, 0, 0, 0, 0, 0), cov));
+		}
+		mapper.close(true);
+	}
+
+	ParametersMap locParams = defaultRtabmapParams();
+	locParams[Parameters::kKpDetectorStrategy()] = uNumber2Str(Feature2D::kFeatureOrb);
+	locParams[Parameters::kKpMaxFeatures()] = "80";
+	locParams[Parameters::kMemIncrementalMemory()] = "false";
+	locParams[Parameters::kRGBDLinearUpdate()] = "0.20";
+	locParams[Parameters::kRGBDAngularUpdate()] = "0.20";
+	// Unreachable loop-closure threshold so the robot remains unlocalized while parked.
+	locParams[Parameters::kRtabmapLoopThr()] = "0.99";
+	locParams[Parameters::kRGBDProximityBySpace()] = "false";
+
+	Rtabmap localizer;
+	localizer.init(locParams, dbPath);
+	for(int i = 0; i < 3; ++i)
+	{
+		ASSERT_TRUE(localizer.process(makeTexturedRgbdFrame(50 + i, 1.8f), Transform(0.01f * float(i), 0, 0, 0, 0, 0), cov));
+		EXPECT_EQ(0, localizer.getLoopClosureId());
+		EXPECT_GT(localizer.getStatistics().getLastSignatureData().getWords().size(), 0u)
+				<< "unlocalized parked iteration " << i << " must not stop extracting features";
+	}
+	localizer.close(false);
 	UFile::erase(dbPath.c_str());
 }

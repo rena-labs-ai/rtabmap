@@ -185,6 +185,7 @@ Rtabmap::Rtabmap() :
 	_mapCorrection(Transform::getIdentity()),
 	_lastLocalizationNodeId(0),
 	_localizationApplied(false),
+	_stationaryLoopChecked(false),
 	_currentSessionHasGPS(false),
 	_lastRejectedLoopClosureIds(0,0),
 	_pathStatus(0),
@@ -425,6 +426,7 @@ void Rtabmap::init(const ParametersMap & parameters, const std::string & databas
 	_odomCachePoses.clear();
 	_odomCacheConstraints.clear();
 	_localizationApplied = false;
+	_stationaryLoopChecked = false;
 	_nodesToRepublish.clear();
 
 	// Parse all parameters
@@ -534,6 +536,7 @@ void Rtabmap::close(bool databaseSaved, const std::string & ouputDatabasePath)
 	_odomCachePoses.clear();
 	_odomCacheConstraints.clear();
 	_localizationApplied = false;
+	_stationaryLoopChecked = false;
 	_distanceTravelled = 0.0f;
 	_distanceTravelledSinceLastLocalization = 0.0f;
 	_optimizeFromGraphEndChanged = false;
@@ -647,6 +650,7 @@ void Rtabmap::parseParameters(const ParametersMap & parameters)
 		_nodesToRepublish.clear();
 	}
 	Parameters::parse(parameters, Parameters::kMemImageKept(), _rawDataKept);
+	_stationaryLoopChecked = false;
 	Parameters::parse(parameters, Parameters::kRGBDEnabled(), _rgbdSlamMode);
 	Parameters::parse(parameters, Parameters::kRGBDLinearUpdate(), _rgbdLinearUpdate);
 	Parameters::parse(parameters, Parameters::kRGBDAngularUpdate(), _rgbdAngularUpdate);
@@ -804,6 +808,7 @@ void Rtabmap::parseParameters(const ParametersMap & parameters)
 				_odomCachePoses.clear();
 				_odomCacheConstraints.clear();
 				_localizationApplied = false;
+				_stationaryLoopChecked = false;
 			}
 
 			// In both cases, we save the latest optimized graph and latest localization pose
@@ -956,6 +961,7 @@ void Rtabmap::setInitialPose(const Transform & initialPose)
 			_odomCachePoses.clear();
 			_odomCacheConstraints.clear();
 			_localizationApplied = false;
+			_stationaryLoopChecked = false;
 			_mapCorrection.setIdentity();
 			_mapCorrectionBackup.setNull();
 
@@ -983,6 +989,7 @@ int Rtabmap::triggerNewMap()
 		_odomCachePoses.clear();
 		_odomCacheConstraints.clear();
 		_localizationApplied = false;
+		_stationaryLoopChecked = false;
 		_distanceTravelled = 0.0f;
 		_distanceTravelledSinceLastLocalization = 0.0f;
 
@@ -1178,6 +1185,7 @@ void Rtabmap::resetMemory()
 	_odomCachePoses.clear();
 	_odomCacheConstraints.clear();
 	_localizationApplied = false;
+	_stationaryLoopChecked = false;
 	_distanceTravelled = 0.0f;
 	_distanceTravelledSinceLastLocalization = 0.0f;
 	_optimizeFromGraphEndChanged = false;
@@ -1537,10 +1545,58 @@ bool Rtabmap::process(
 	//============================================================
 	// Memory Update : Location creation + Add to STM + Weight Update (Rehearsal)
 	//============================================================
+	// Once the first stationary frame at a stop has checked rehearsal, loop
+	// closure and proximity and been discarded, further stationary ticks only
+	// need the local occupancy grid (e.g. map_always_update) until motion resumes.
+	bool skipStationaryFeatures = false;
+	if(_rgbdSlamMode &&
+	   !fakeOdom &&
+	   !odomPose.isNull() &&
+	   data.id() >= 0 &&
+	   _stationaryLoopChecked &&
+	   data.landmarks().empty() &&
+	   !_memory->isMarkerDetectionEnabled() &&
+	   _memory->getWorkingMemSize(true) > 0 &&
+	   (odomCovariance.empty() ||
+	    (odomCovariance.at<double>(0,0) < 9999 && odomCovariance.at<double>(5,5) < 9999)))
+	{
+		Transform preT;
+		if(_memory->isIncremental())
+		{
+			if(!_memory->getStMem().empty())
+			{
+				const Signature * lastStm = _memory->getLastWorkingSignature(false);
+				const Signature * lastNonInterm = _memory->getLastWorkingSignature(true);
+				if(lastStm && lastNonInterm &&
+				   lastStm->mapId() == lastNonInterm->mapId() &&
+				   !lastNonInterm->getPose().isNull())
+				{
+					if(lastStm->id() == lastNonInterm->id())
+					{
+						preT = odomPose.inverse() * lastNonInterm->getPose();
+					}
+					else
+					{
+						std::map<int, Transform>::const_iterator niter = _optimizedPoses.find(lastNonInterm->id());
+						if(niter != _optimizedPoses.end())
+						{
+							preT = niter->second.inverse() * _mapCorrection * odomPose;
+						}
+					}
+				}
+			}
+		}
+		else if(_localizationApplied && hasLocalizationLinksInOdomCache() && !_odomCachePoses.empty())
+		{
+			preT = _odomCachePoses.rbegin()->second.inverse() * odomPose;
+		}
+		skipStationaryFeatures = isSmallDisplacement(preT);
+	}
+
 	ULOGGER_INFO("Updating memory...");
 	if(_rgbdSlamMode)
 	{
-		if(!_memory->update(data, odomPose, odomCovariance, odomVelocity, &statistics_))
+		if(!_memory->update(data, odomPose, odomCovariance, odomVelocity, &statistics_, !skipStationaryFeatures))
 		{
 			return false;
 		}
@@ -1569,6 +1625,7 @@ bool Rtabmap::process(
 	//============================================================
 	bool smallDisplacement = false;
 	bool tooFastMovement = false;
+	int rehearsedId = 0;
 	std::list<int> signaturesRemoved;
 	bool neighborLinkRefined = false;
 	bool addedNewLandmark = false;
@@ -1582,7 +1639,7 @@ bool Rtabmap::process(
 		statistics_.addStatistic(Statistics::kMemoryOdometry_variance_ang(), (float)angVar);
 
 		//Verify if there was a rehearsal
-		int rehearsedId = (int)uValue(statistics_.data(), Statistics::kMemoryRehearsal_merged(), 0.0f);
+		rehearsedId = (int)uValue(statistics_.data(), Statistics::kMemoryRehearsal_merged(), 0.0f);
 		if(rehearsedId > 0)
 		{
 			_optimizedPoses.erase(rehearsedId);
@@ -1626,31 +1683,11 @@ bool Rtabmap::process(
 				t = _odomCachePoses.rbegin()->second.inverse() * signature->getPose();
 			}
 			
-			if(_rgbdLinearUpdate > 0.0f || _rgbdAngularUpdate > 0.0f)
+			if(isSmallDisplacement(t))
 			{
-				//============================================================
-				// Minimum displacement required to add to Memory
-				//============================================================
-				if(!t.isNull())
-				{
-					float x,y,z, roll,pitch,yaw;
-					t.getTranslationAndEulerAngles(x,y,z, roll,pitch,yaw);
-					bool isMoving = (_rgbdLinearUpdate > 0.0f && (
-										fabs(x) > _rgbdLinearUpdate ||
-										fabs(y) > _rgbdLinearUpdate ||
-										fabs(z) > _rgbdLinearUpdate)) ||
-									(_rgbdAngularUpdate>0.0f && (
-										fabs(roll) > _rgbdAngularUpdate ||
-										fabs(pitch) > _rgbdAngularUpdate ||
-										fabs(yaw) > _rgbdAngularUpdate));
-					if(!isMoving)
-					{
-						// This will disable global loop closure detection, only retrieval will be done.
-						// The location will also be deleted at the end.
-						smallDisplacement = true;
-						UDEBUG("smallDisplacement: %f %f %f %f %f %f", x,y,z, roll,pitch,yaw);
-					}
-				}
+				// This will disable global loop closure detection, only retrieval will be done.
+				// The location will also be deleted at the end.
+				smallDisplacement = true;
 			}
 			if(odomVelocity.size() == 6 && signature->getWeight() != -1)
 			{
@@ -1957,7 +1994,8 @@ bool Rtabmap::process(
 		//============================================================
 		// Local loop closure in TIME
 		//============================================================
-		if((_proximityByTime || intermediateNodeRefining) &&
+		if(!skipStationaryFeatures &&
+		   (_proximityByTime || intermediateNodeRefining) &&
 		   rehearsedId == 0 && // don't do it if rehearsal happened
 		   _memory->isIncremental() && // don't do it in localization mode
 		   signature->getWeight()>=0)
@@ -2048,7 +2086,7 @@ bool Rtabmap::process(
 	}
 
 	// Not a bad signature, not an intermediate node, not a small displacement unless the previous signature didn't have a loop closure, not too fast movement
-	if(!signature->isBadSignature() && signature->getWeight()>=0 && (!smallDisplacement || !localizationOnPreviousUpdate) && !tooFastMovement)
+	if(!skipStationaryFeatures && !signature->isBadSignature() && signature->getWeight()>=0 && (!smallDisplacement || !localizationOnPreviousUpdate) && !tooFastMovement)
 	{
 		// If the working memory is empty, don't do the detection. It happens when it
 		// is the first time the detector is started (there needs some images to
@@ -2785,7 +2823,7 @@ bool Rtabmap::process(
 
 			// don't do it if it is a small displacement unless the previous signature didn't have a loop closure
 			// don't do it if there is a too fast movement
-			if((!smallDisplacement || !localizationOnPreviousUpdate) && !tooFastMovement)
+			if(!skipStationaryFeatures && (!smallDisplacement || !localizationOnPreviousUpdate) && !tooFastMovement)
 			{
 
 				//============================================================
@@ -4698,6 +4736,17 @@ bool Rtabmap::process(
 		}
 	}
 
+	_stationaryLoopChecked =
+			smallDisplacement &&
+			!tooFastMovement &&
+			rehearsedId == 0 &&
+			_loopClosureHypothesis.first == 0 &&
+			proximityDetectionsInTimeFound == 0 &&
+			lastProximitySpaceClosureId == 0 &&
+			!delayedLocalization &&
+			!signaturesRemoved.empty() &&
+			signaturesRemoved.back() == lastSignatureData.id();
+
 	// Pass this point signature should not be used, since it could have been transferred...
 	signature = 0;
 
@@ -5221,8 +5270,29 @@ void Rtabmap::setWorkingDirectory(std::string path)
 	}
 }
 
+bool Rtabmap::isSmallDisplacement(const Transform & t) const
+{
+	if(t.isNull() || (_rgbdLinearUpdate <= 0.0f && _rgbdAngularUpdate <= 0.0f))
+	{
+		return false;
+	}
+	float x, y, z, roll, pitch, yaw;
+	t.getTranslationAndEulerAngles(x, y, z, roll, pitch, yaw);
+	const bool isMoving =
+			(_rgbdLinearUpdate > 0.0f && (
+				fabs(x) > _rgbdLinearUpdate ||
+				fabs(y) > _rgbdLinearUpdate ||
+				fabs(z) > _rgbdLinearUpdate)) ||
+			(_rgbdAngularUpdate > 0.0f && (
+				fabs(roll) > _rgbdAngularUpdate ||
+				fabs(pitch) > _rgbdAngularUpdate ||
+				fabs(yaw) > _rgbdAngularUpdate));
+	return !isMoving;
+}
+
 void Rtabmap::rejectLastLoopClosure()
 {
+	_stationaryLoopChecked = false;
 	if(!_memory)
 	{
 		return;
@@ -5284,6 +5354,7 @@ void Rtabmap::rejectLastLoopClosure()
 
 void Rtabmap::deleteLastLocation()
 {
+	_stationaryLoopChecked = false;
 	if(_memory && _memory->getStMem().size())
 	{
 		int lastId = *_memory->getStMem().rbegin();
@@ -5342,6 +5413,7 @@ void Rtabmap::deleteLastLocation()
 
 void Rtabmap::setOptimizedPoses(const std::map<int, Transform> & poses, const std::multimap<int, Link> & constraints)
 {
+	_stationaryLoopChecked = false;
 	_optimizedPoses = poses;
 	_optimizedPosesChanged = true;
     _constraints = constraints;
@@ -6800,6 +6872,7 @@ int Rtabmap::detectMoreLoopClosures(
 
 int Rtabmap::addLoopClosures(const std::list<Link> & loopClosuresIn)
 {
+	_stationaryLoopChecked = false;
 	if(!_rgbdSlamMode || !_memory)
 	{
 		UERROR("Loop closures can be added only in RGB-D SLAM mode.");
@@ -7174,6 +7247,7 @@ int Rtabmap::refineLinks()
 
 bool Rtabmap::addLink(const Link & link)
 {
+	_stationaryLoopChecked = false;
 	const Transform & t = link.transform();
 	if(!_rgbdSlamMode)
 	{

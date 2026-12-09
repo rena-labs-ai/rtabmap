@@ -32,6 +32,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <opencv2/imgproc/imgproc.hpp>
 
+#include <cstring>
+#include <utility>
+
 namespace rtabmap {
 
 namespace {
@@ -216,36 +219,54 @@ bool OnnxDetector::prepareInputs(const cv::Mat & image, std::vector<OnnxTensor> 
 	{
 		tensor.shape = {1, C, H, W};
 	}
-	const size_t count = (size_t)C*H*W;
+	const size_t planePixels = (size_t)H*W;
+	const size_t count = (size_t)C*planePixels;
 	if(tensor.type == OnnxTensor::kFloat32)
 	{
 		tensor.f.resize(count);
+		if(C == 1)
+		{
+			cv::Mat dst(H, W, CV_32FC1, tensor.f.data());
+			img.convertTo(dst, CV_32F, 1.0 / 255.0);
+		}
+		else if(channelsLast)
+		{
+			cv::Mat gray;
+			img.convertTo(gray, CV_32F, 1.0 / 255.0);
+			cv::Mat dst(H, W, CV_32FC3, tensor.f.data());
+			cv::cvtColor(gray, dst, cv::COLOR_GRAY2BGR);
+		}
+		else
+		{
+			cv::Mat plane0(H, W, CV_32FC1, tensor.f.data());
+			img.convertTo(plane0, CV_32F, 1.0 / 255.0);
+			std::memcpy(tensor.f.data() + planePixels, tensor.f.data(), planePixels * sizeof(float));
+			std::memcpy(tensor.f.data() + 2 * planePixels, tensor.f.data(), planePixels * sizeof(float));
+		}
 	}
 	else
 	{
 		tensor.u8.resize(count);
-	}
-	for(int y=0; y<H; ++y)
-	{
-		const unsigned char * row = img.ptr<unsigned char>(y);
-		for(int x=0; x<W; ++x)
+		if(C == 1)
 		{
-			for(int c=0; c<C; ++c)
-			{
-				const size_t index = channelsLast?((size_t)y*W + x)*C + c:(size_t)c*H*W + (size_t)y*W + x;
-				if(tensor.type == OnnxTensor::kFloat32)
-				{
-					tensor.f[index] = float(row[x]) / 255.0f;
-				}
-				else
-				{
-					tensor.u8[index] = row[x];
-				}
-			}
+			cv::Mat dst(H, W, CV_8UC1, tensor.u8.data());
+			img.copyTo(dst);
+		}
+		else if(channelsLast)
+		{
+			cv::Mat dst(H, W, CV_8UC3, tensor.u8.data());
+			cv::cvtColor(img, dst, cv::COLOR_GRAY2BGR);
+		}
+		else
+		{
+			cv::Mat plane0(H, W, CV_8UC1, tensor.u8.data());
+			img.copyTo(plane0);
+			std::memcpy(tensor.u8.data() + planePixels, tensor.u8.data(), planePixels);
+			std::memcpy(tensor.u8.data() + 2 * planePixels, tensor.u8.data(), planePixels);
 		}
 	}
 	inputs.clear();
-	inputs.push_back(tensor);
+	inputs.push_back(std::move(tensor));
 	return true;
 }
 

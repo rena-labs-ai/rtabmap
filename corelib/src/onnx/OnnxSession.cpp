@@ -208,7 +208,13 @@ Ort::Env & ortEnv()
 		case ULogger::kError:   level = ORT_LOGGING_LEVEL_ERROR; break;
 		case ULogger::kFatal:   level = ORT_LOGGING_LEVEL_FATAL; break;
 		}
-		env = new Ort::Env(level, "rtabmap", &ortLog, 0);
+		// Share one non-spinning CPU pool across all sessions: at ~1 Hz SLAM
+		// rates, default per-session pools spawn nproc busy-waiting threads each.
+		Ort::ThreadingOptions threadingOptions;
+		threadingOptions.SetGlobalIntraOpNumThreads(2);
+		threadingOptions.SetGlobalInterOpNumThreads(1);
+		threadingOptions.SetGlobalSpinControl(0);
+		env = new Ort::Env(threadingOptions, &ortLog, 0, level, "rtabmap");
 	}
 	return *env;
 }
@@ -805,6 +811,7 @@ bool OnnxSession::readModelInterface(const std::string & modelPath, std::vector<
 	try
 	{
 		Ort::SessionOptions sessionOptions;
+		sessionOptions.DisablePerSessionThreads();
 		sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_DISABLE_ALL);
 		Ort::Session session(ortEnv(), modelPath.c_str(), sessionOptions);
 		std::vector<std::string> names;
@@ -859,6 +866,7 @@ bool OnnxSession::load()
 		try
 		{
 			Ort::SessionOptions sessionOptions;
+			sessionOptions.DisablePerSessionThreads();
 			sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
 
 			// Providers are tried from the requested one down to CPU, which is
@@ -912,6 +920,11 @@ bool OnnxSession::load()
 					std::unique_ptr<OrtCUDAProviderOptionsV2, decltype(Ort::GetApi().ReleaseCUDAProviderOptions)> cudaOptionsGuard(cudaOptions, Ort::GetApi().ReleaseCUDAProviderOptions);
 					std::vector<std::pair<std::string, std::string> > keyValues;
 					keyValues.push_back(std::make_pair("device_id", uNumber2Str(options_.deviceId)));
+					// Avoid power-of-two BFC arena slabs and max-workspace cuDNN probes
+					// hoarding unified RAM on embedded GPUs.
+					keyValues.push_back(std::make_pair("arena_extend_strategy", "kSameAsRequested"));
+					keyValues.push_back(std::make_pair("cudnn_conv_algo_search", "HEURISTIC"));
+					keyValues.push_back(std::make_pair("cudnn_conv_use_max_workspace", "0"));
 					updateProviderOptions(cudaOptions, Ort::GetApi().UpdateCUDAProviderOptions, keyValues);
 					sessionOptions.AppendExecutionProvider_CUDA_V2(*cudaOptions);
 					if(provider_ == kProviderCPU)
